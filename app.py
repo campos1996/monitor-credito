@@ -23,7 +23,7 @@ st.set_page_config(page_title="Monitor de Crédito", page_icon="📊", layout="w
 ARQUIVO = "Monitor_Credito_base_fundos.xlsx"
 # CPF das partes (avalistas, devedores pessoa física): False mostra mascarado (***.867.360-**); True mostra completo.
 MOSTRAR_CPF_COMPLETO = False
-NAVY, INK, MUTED, LINE, BLUE, ORANGE, RED = "#0F2A4A", "#16181B", "#6A6F76", "#E6E8EB", "#1F4E8C", "#C2410C", "#A32020"
+NAVY, INK, MUTED, LINE, BLUE, ORANGE, RED = "#1F2D3D", "#16181B", "#6A6F76", "#E6E8EB", "#4A5B70", "#7D8796", "#8E2B2B"
 HOJE = pd.Timestamp.today().normalize()
 
 # ---------------------------------------------------------------------------
@@ -57,17 +57,18 @@ html, body, .stApp, button, input, select, textarea {{ font-family: 'Inter', 'Se
 .nota {{ font-size: 15px; color: #3A3E44; line-height: 1.55; }}
 .ft {{ font-size: 17px; font-weight: 700; color: {INK}; margin-top: 18px; }}
 .fs {{ font-size: 13.5px; color: {MUTED}; margin-bottom: 2px; }}
-.pq {{ font-size: 12px; font-weight: 600; color: {BLUE}; text-transform: uppercase; letter-spacing: 0.04em; margin: 4px 0 0; }}
+.rodape {{ margin-top: 40px; padding-top: 14px; border-top: 1px solid {LINE}; font-size: 12.5px; color: {MUTED}; }}
 .al {{ display: flex; gap: 12px; align-items: baseline; padding: 12px 16px; margin: 0 0 8px; border-radius: 6px; font-size: 15px; line-height: 1.5; border: 1px solid {LINE}; }}
 .al a {{ color: {BLUE}; font-weight: 600; text-decoration: none; white-space: nowrap; }}
 .al .nv {{ flex: 0 0 74px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }}
-.al.crit {{ background: #FBEAEA; border-color: #F1C9C9; }} .al.crit .nv {{ color: #8E1B1B; }}
-.al.alto {{ background: #FFF1E6; border-color: #F5D3B8; }} .al.alto .nv {{ color: #9A3B0B; }}
-.al.medio {{ background: #FFF8E1; border-color: #F0E0A8; }} .al.medio .nv {{ color: #7A5B00; }}
-.al.info {{ background: #F5F7FA; }} .al.info .nv {{ color: {MUTED}; }}
+.al {{ background: #FAFAFB; border-left-width: 3px; }}
+.al.crit {{ border-left-color: {RED}; }} .al.crit .nv {{ color: {RED}; }}
+.al.alto {{ border-left-color: #4A5B70; }} .al.alto .nv {{ color: #33475E; }}
+.al.medio {{ border-left-color: #9099A6; }} .al.medio .nv {{ color: #5E6E82; }}
+.al.info {{ border-left-color: {LINE}; }} .al.info .nv {{ color: {MUTED}; }}
 .src {{ font-size: 12px; color: {MUTED}; margin-top: 4px; }}
-.alerta {{ background: #FBEAEA; border-left: 5px solid {RED}; padding: 14px 18px; margin: 4px 0 20px; color: #6E1414; font-size: 15.5px; }}
-.alerta b {{ color: #8E1B1B; }}
+.alerta {{ background: #FAFAFB; border-left: 3px solid {RED}; padding: 14px 18px; margin: 4px 0 20px; color: {INK}; font-size: 15.5px; }}
+.alerta b {{ color: {RED}; }}
 .aviso {{ background: #F5F6F7; border-left: 5px solid {MUTED}; padding: 12px 16px; margin: 4px 0 18px; font-size: 15px; color: #3A3E44; }}
 .grade {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; }}
 .campo {{ padding: 11px 0; border-bottom: 1px solid {LINE}; }}
@@ -87,8 +88,8 @@ table.tb .sub {{ display: block; font-size: 12.5px; color: {MUTED}; font-weight:
 table.tb .seta {{ color: {BLUE}; font-weight: 700; font-size: 18px; text-align: right; }}
 .bar {{ height: 10px; background: #1F7A4D; border-radius: 2px; }}
 .bdg {{ display: inline-block; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid {LINE}; background: #fff; }}
-.bdg.red {{ background: #FBEAEA; border-color: #F1C9C9; color: #8E1B1B; }}
-.bdg.blue {{ background: #EAF0F8; border-color: #C9D6EA; color: #1F3F73; }}
+.bdg.red {{ background: #FFFFFF; border-color: #D9C2C2; color: {RED}; }}
+.bdg.blue {{ background: #F3F4F6; border-color: {LINE}; color: #33475E; }}
 .bdg.gray {{ color: {MUTED}; }}
 div.stButton > button {{ font-size: 16px; font-weight: 600; min-height: 46px; padding: 6px 18px; border-radius: 6px; }}
 div[data-testid="stTextInput"] input {{ font-size: 16px; min-height: 46px; }}
@@ -320,7 +321,7 @@ def bdg_situacao(s):
 # ---------------------------------------------------------------------------
 # Gráficos de análise (dispersão, colunas, histograma, vencimentos)
 # ---------------------------------------------------------------------------
-CORES_SETOR = ["#0F2A4A", "#1F4E8C", "#C2410C", "#2E7D5B", "#7D5BA6", "#B08900", "#5B7DB1", "#8C939C", "#A63D40", "#3F6E5A"]
+CORES_SETOR = ["#1F2D3D", "#4A5B70", "#7D8796", "#A8B0BC", "#33475E", "#5E6E82", "#9099A6", "#C5CBD3", "#2A3B4F", "#6D7A8B"]
 
 
 def titulo_fig(titulo, sub=""):
@@ -458,8 +459,8 @@ st.markdown(f'<div class="topo"><div class="t">Monitor de Crédito</div>'
             + (mes_br(RF.get("Mes_Ref")) if not vazio(RF.get("Mes_Ref")) else "mês de referência não informado") + "</div></div>",
             unsafe_allow_html=True)
 
-ABAS = [("resumo", "Resumo", "Dono da asset"), ("carteira", "Carteira", "Gestor do fundo"), ("riscos", "Riscos e agenda", "Gestor do fundo"),
-        ("originacao", "Originação", "Gestor de originação"), ("estruturacao", "Estruturação", "Gestor de estruturação")]
+ABAS = [("resumo", "Resumo", ""), ("carteira", "Carteira", ""), ("riscos", "Riscos e agenda", ""),
+        ("originacao", "Originação", ""), ("estruturacao", "Estruturação", "")]
 cols = st.columns([1, 1, 1.15, 1, 1.1, 2], vertical_alignment="bottom")
 for col, (k, rot, _p) in zip(cols, ABAS):
     if col.button(rot, type="primary" if V == k else "secondary", use_container_width=True, key=f"nav_{k}"):
@@ -480,10 +481,6 @@ def trilha(*itens):
 def cabecalho(kicker, titulo, deck=""):
     st.markdown('<div class="cab">' + (f'<div class="k">{kicker}</div>' if kicker else "") + f'<div class="t">{H(titulo)}</div>'
                 + (f'<div class="d">{deck}</div>' if deck else "") + "</div>", unsafe_allow_html=True)
-
-
-def para_quem(texto):
-    st.markdown(f'<div class="pq">Para: {H(texto)}</div>', unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
@@ -580,16 +577,15 @@ def barras_h(series, titulo, sub, fmt, cor=NAVY, altura=None, limite=None):
     s = series.sort_values()
     fig = go.Figure(go.Bar(x=s.values, y=s.index, orientation="h", marker_color=cor, text=[fmt(v) for v in s.values], textposition="outside", cliponaxis=False))
     if limite is not None:
-        fig.add_vline(x=limite, line=dict(color=RED, dash="dash", width=1))
+        fig.add_vline(x=limite, line=dict(color=MUTED, dash="dash", width=1))
     fig.update_xaxes(showticklabels=False, range=[0, max(s.max(), limite or 0) * 1.3])
     mostrar_fig(fig, altura or 60 + 32 * len(s))
 
 
 # ---------------------------------------------------------------------------
-# Resumo (dono da asset)
+# Resumo
 # ---------------------------------------------------------------------------
 def tela_resumo():
-    para_quem("dono da asset e diretoria")
     cabecalho("", f"Resumo do {F}", H(RF.get("Nome_Fundo")))
     if X.empty:
         st.info("Carteira não carregada.")
@@ -612,10 +608,10 @@ def tela_resumo():
         barras_h(aloc / PL * 100, "Alocação por tipo", "% do PL", lambda v: f"{num_br(v, 1)}%", BLUE)
     with g2:
         s = ind["cred"].assign(S=ind["cred"]["Setor"].fillna("Cotas de fundos")).groupby("S")["Valor_RS"].sum() / PL * 100
-        barras_h(s, "Alocação por setor", "% do PL; linha vermelha = limite de referência", lambda v: f"{num_br(v, 1)}%", NAVY, limite=LIM_SET * 100)
+        barras_h(s, "Alocação por setor", "% do PL; linha tracejada = limite de referência", lambda v: f"{num_br(v, 1)}%", NAVY, limite=LIM_SET * 100)
     g3, g4 = st.columns(2, gap="large")
     with g3:
-        barras_h(ind["dev"].head(8) / PL * 100, "Maiores devedores", "% do PL; linha vermelha = limite por devedor", lambda v: f"{num_br(v, 1)}%", ORANGE,
+        barras_h(ind["dev"].head(8) / PL * 100, "Maiores devedores", "% do PL; linha tracejada = limite por devedor", lambda v: f"{num_br(v, 1)}%", ORANGE,
                  limite=LIM_DEV * 100)
     with g4:
         idx = ind["cra"].assign(I=np.where(ind["cra"]["Indexador"].astype(str).str.upper().str.startswith("IPCA"), "IPCA+", "CDI+")).groupby("I")["Valor_RS"].sum() / PL * 100
@@ -624,10 +620,9 @@ def tela_resumo():
 
 
 # ---------------------------------------------------------------------------
-# Carteira (gestor do fundo)
+# Carteira
 # ---------------------------------------------------------------------------
 def tela_carteira():
-    para_quem("gestor do fundo")
     cabecalho("", "Carteira", "Clique num ativo para abrir a ficha completa.")
     if X.empty:
         st.info("Carteira não carregada.")
@@ -668,10 +663,9 @@ def tela_carteira():
 
 
 # ---------------------------------------------------------------------------
-# Riscos e agenda (gestor do fundo)
+# Riscos e agenda
 # ---------------------------------------------------------------------------
 def tela_riscos():
-    para_quem("gestor do fundo e comitê de risco")
     cabecalho("", "Riscos e agenda")
     if X.empty:
         st.info("Carteira não carregada.")
@@ -702,15 +696,14 @@ def tela_riscos():
     with g2:
         lt = ind["cra"][ind["cra"]["LTV"].notna()].set_index("Ativo")["LTV"] * 100
         if len(lt):
-            barras_h(lt, "LTV informado", f"%; linha vermelha = {pct(LIM_LTV, 0)}", lambda v: f"{num_br(v, 0)}%", BLUE, limite=LIM_LTV * 100)
+            barras_h(lt, "LTV informado", f"%; linha tracejada = {pct(LIM_LTV, 0)}", lambda v: f"{num_br(v, 0)}%", BLUE, limite=LIM_LTV * 100)
             st.markdown(f'<div class="src">{len(lt)} de {len(ind["cra"])} CRAs informam LTV.</div>', unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
-# Originação (gestor de originação)
+# Originação
 # ---------------------------------------------------------------------------
 def tela_originacao():
-    para_quem("gestor de originação")
     cabecalho("", "Originação", "Preço de referência, espaço por devedor e onde a carteira já atua.")
     if X.empty:
         st.info("Carteira não carregada.")
@@ -757,10 +750,9 @@ def tela_originacao():
 
 
 # ---------------------------------------------------------------------------
-# Estruturação (gestor de estruturação)
+# Estruturação
 # ---------------------------------------------------------------------------
 def tela_estruturacao():
-    para_quem("gestor de estruturação")
     cabecalho("", "Estruturação", "Documentação, garantias e custo das estruturas dos CRAs da carteira.")
     if X.empty:
         st.info("Carteira não carregada.")
@@ -991,3 +983,5 @@ elif V == "devedor":
     tela_devedor(Q.get("d", ""))
 else:
     TELAS.get(V, tela_resumo)()
+
+st.markdown('<div class="rodape">Dados das carteiras publicadas pelos fundos e dos documentos das emissões.</div>', unsafe_allow_html=True)
