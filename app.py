@@ -31,19 +31,21 @@ HOJE = pd.Timestamp.today().normalize()
 # ---------------------------------------------------------------------------
 st.markdown(f"""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&display=swap');
-html, body, .stApp, button, input, select, textarea {{ font-family: 'Schibsted Grotesk', 'Segoe UI', system-ui, sans-serif; }}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+html, body, .stApp, button, input, select, textarea {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-feature-settings: 'tnum' 1, 'cv11' 1; }}
 .stApp {{ background: #FFFFFF; }}
 .block-container {{ padding-top: 1.6rem; max-width: 1280px; }}
-.topo {{ background: {NAVY}; color: #fff; padding: 26px 32px 22px; margin-bottom: 14px; }}
-.topo .t {{ font-size: 30px; font-weight: 800; letter-spacing: -0.02em; }}
-.topo .s {{ font-size: 14px; color: rgba(255,255,255,0.75); margin-top: 4px; }}
+.topo {{ background: {NAVY}; color: #fff; padding: 16px 24px; margin-bottom: 14px; border-radius: 8px;
+         display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }}
+.topo .t {{ font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }}
+.topo .s {{ font-size: 13px; color: rgba(255,255,255,0.78); }}
 .trilha {{ font-size: 14px; color: {MUTED}; margin: 2px 0 10px; }}
 .trilha a {{ color: {BLUE}; text-decoration: none; font-weight: 600; }}
 .trilha a:hover {{ text-decoration: underline; }}
-.cab .k {{ font-size: 14px; font-weight: 600; color: {MUTED}; }}
-.cab .t {{ font-size: 40px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.1; margin: 4px 0 6px; color: {INK}; }}
-.cab .d {{ font-family: 'Newsreader', Georgia, serif; font-size: 19px; color: #3A3E44; margin-bottom: 18px; }}
+.cab {{ margin: 6px 0 14px; }}
+.cab .k {{ font-size: 13px; font-weight: 600; color: {MUTED}; margin-bottom: 2px; }}
+.cab .t {{ font-size: 21px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; color: {INK}; }}
+.cab .d {{ font-size: 14.5px; color: {MUTED}; margin-top: 4px; }}
 .kpis {{ display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); border-top: 1px solid {LINE}; border-bottom: 1px solid {LINE}; margin: 6px 0 26px; }}
 .kpi {{ padding: 16px 14px 16px 0; border-right: 1px solid {LINE}; margin-right: 14px; min-width: 0; }}
 .kpi:last-child {{ border-right: none; }}
@@ -51,8 +53,10 @@ html, body, .stApp, button, input, select, textarea {{ font-family: 'Schibsted G
 .kpi .v {{ font-size: 26px; font-weight: 700; color: {INK}; letter-spacing: -0.01em; line-height: 1.3; }}
 .kpi .n {{ font-size: 12.5px; color: {MUTED}; }}
 @media (max-width: 900px) {{ .kpis {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} .kpi {{ border-right: none; }} }}
-.h2 {{ font-size: 22px; font-weight: 700; color: {INK}; margin: 30px 0 10px; padding-top: 20px; border-top: 1px solid {LINE}; }}
-.nota {{ font-family: 'Newsreader', Georgia, serif; font-size: 16px; color: #3A3E44; line-height: 1.55; }}
+.h2 {{ font-size: 18px; font-weight: 700; color: {INK}; margin: 30px 0 10px; padding-top: 20px; border-top: 1px solid {LINE}; }}
+.nota {{ font-size: 15px; color: #3A3E44; line-height: 1.55; }}
+.ft {{ font-size: 17px; font-weight: 700; color: {INK}; margin-top: 18px; }}
+.fs {{ font-size: 13.5px; color: {MUTED}; margin-bottom: 2px; }}
 .src {{ font-size: 12px; color: {MUTED}; margin-top: 4px; }}
 .alerta {{ background: #FBEAEA; border-left: 5px solid {RED}; padding: 14px 18px; margin: 4px 0 20px; color: #6E1414; font-size: 15.5px; }}
 .alerta b {{ color: #8E1B1B; }}
@@ -81,7 +85,7 @@ table.tb .seta {{ color: {BLUE}; font-weight: 700; font-size: 18px; text-align: 
 div.stButton > button {{ font-size: 16px; font-weight: 600; min-height: 46px; padding: 6px 18px; border-radius: 6px; }}
 div[data-testid="stTextInput"] input {{ font-size: 16px; min-height: 46px; }}
 div[data-testid="stDownloadButton"] button {{ font-size: 14px; min-height: 40px; }}
-@media (max-width: 640px) {{ .topo {{ padding: 18px 18px 16px; }} .topo .t {{ font-size: 23px; }} .cab .t {{ font-size: 28px; }} .kpi .v {{ font-size: 20px; }} }}
+@media (max-width: 640px) {{ .topo {{ padding: 18px 18px 16px; }} .topo .t {{ font-size: 20px; }} .cab .t {{ font-size: 19px; }} .kpi .v {{ font-size: 20px; }} }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -210,16 +214,22 @@ def campos(pares):
         f'<div class="campo"><div class="l">{H(l)}</div><div class="v">{v}</div></div>' for l, v in pares) + "</div>", unsafe_allow_html=True)
 
 
-def mostrar_fig(fig, altura=320):
+def mostrar_fig(fig, altura=320, selecionavel=None):
     fig.update_layout(template="simple_white", height=altura, margin=dict(l=8, r=12, t=10, b=8), separators=",.",
-                      font=dict(family="Schibsted Grotesk, Segoe UI, sans-serif", size=13, color=INK), dragmode=False,
+                      font=dict(family="Inter, Segoe UI, sans-serif", size=13, color=INK), dragmode=False,
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, title=None), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
     fig.update_xaxes(fixedrange=True, linecolor=LINE)
     fig.update_yaxes(fixedrange=True, gridcolor="#EEF0F2", linecolor=LINE)
+    cfg = {"displaylogo": False, "modeBarButtons": [["toImage"]]}
+    if selecionavel:
+        try:
+            return st.plotly_chart(fig, width="stretch", config=cfg, on_select="rerun", selection_mode="points", key=selecionavel)
+        except TypeError:
+            pass
     try:
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False, "modeBarButtons": [["toImage"]]})
+        return st.plotly_chart(fig, width="stretch", config=cfg)
     except TypeError:
-        st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False, "modeBarButtons": [["toImage"]]})
+        return st.plotly_chart(fig, use_container_width=True, config=cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -300,6 +310,175 @@ def bdg_situacao(s):
 
 
 # ---------------------------------------------------------------------------
+# Gráficos de análise (dispersão, colunas, histograma, vencimentos)
+# ---------------------------------------------------------------------------
+CORES_SETOR = ["#0F2A4A", "#1F4E8C", "#C2410C", "#2E7D5B", "#7D5BA6", "#B08900", "#5B7DB1", "#8C939C", "#A63D40", "#3F6E5A"]
+
+
+def titulo_fig(titulo, sub=""):
+    st.markdown(f'<div class="ft">{H(titulo)}</div>' + (f'<div class="fs">{H(sub)}</div>' if sub else ""), unsafe_allow_html=True)
+
+
+def _base(x):
+    b = x[(x["Tipo_Ativo"] != "Caixa") & x["Taxa_aa"].notna() & x["Valor_RS"].notna()].copy()
+    b["Grupo_Idx"] = np.where(b["Indexador"].astype(str).str.upper().str.startswith("IPCA"), "IPCA+",
+                              np.where(b["Indexador"].astype(str).str.contains("%"), "%CDI", "CDI+"))
+    b["Setor_G"] = np.where(b["Tipo_Ativo"].astype(str).str.startswith("Cota"), "Cotas de fundos", b["Setor"].fillna("Sem setor"))
+    return b
+
+
+def painel_graficos(x, chave, pl=None, destaque=None):
+    """Bloco de gráficos usado nas camadas Fundo e Ativos. x: linhas de carteira."""
+    b = _base(x)
+    if b.empty:
+        return None
+    idx_ok = [i for i in ["CDI+", "IPCA+", "%CDI"] if (b["Grupo_Idx"] == i).any()]
+    idx = st.radio("Indexador", idx_ok, horizontal=True, key=f"idx_{chave}",
+                   help="Cada indexador é analisado separadamente: CDI + spread e IPCA + juro real não se comparam.")
+    d = b[b["Grupo_Idx"] == idx].copy()
+    d["mi"] = d["Valor_RS"] / 1e6
+    d["tx"] = d["Taxa_aa"] * 100
+    med = float(d["tx"].median())
+    pref = "CDI + " if idx == "CDI+" else ("IPCA + " if idx == "IPCA+" else "")
+
+    # 1. Dispersão taxa × volume (clique na bolha abre o ativo)
+    titulo_fig(f"Taxa e volume das posições em {idx}",
+               "Cada bolha é um ativo; tamanho pelo volume. Linha tracejada: mediana da taxa. Clique numa bolha para abrir o ativo.")
+    top = set(d.nlargest(8, "Valor_RS")["Codigo"]) | ({destaque} if destaque else set())
+    d["rot"] = np.where(d["Codigo"].isin(top), d["Ativo"], "")
+    setores = sorted(d["Setor_G"].unique())
+    cmap = {s: CORES_SETOR[i % len(CORES_SETOR)] for i, s in enumerate(setores)}
+    fig = go.Figure()
+    for s in setores:
+        z = d[d["Setor_G"] == s]
+        fig.add_scatter(x=z["tx"], y=z["mi"], mode="markers+text", name=s, text=z["rot"], textposition="top center",
+                        textfont=dict(size=11, color=INK), customdata=np.stack([z["Codigo"], z["Ativo"], z["Fundo"]], axis=-1),
+                        marker=dict(size=np.clip(np.sqrt(z["mi"]) * 9, 9, 46), color=cmap[s], opacity=0.85, line=dict(width=1, color="white")),
+                        hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[2]}<br>" + pref + "%{x:.2f}%<br>R$ %{y:.1f} mi<extra></extra>")
+    if destaque is not None and (d["Codigo"] == destaque).any():
+        z = d[d["Codigo"] == destaque]
+        fig.add_scatter(x=z["tx"], y=z["mi"], mode="markers", showlegend=False, hoverinfo="skip",
+                        marker=dict(size=np.clip(np.sqrt(z["mi"]) * 9, 9, 46) + 10, color="rgba(0,0,0,0)", line=dict(width=3, color=RED)))
+    fig.add_vline(x=med, line=dict(color=MUTED, dash="dash", width=1))
+    fig.add_annotation(x=med, y=0.02, yref="paper", text=f"mediana {pref}{num_br(med, 2)}%", showarrow=False, yanchor="bottom",
+                       xanchor="left", xshift=6, font=dict(size=11, color=MUTED))
+    fig.update_xaxes(title=f"Taxa ({pref.strip() or idx} % a.a.)", ticksuffix="%", showgrid=True, gridcolor="#EEF0F2")
+    fig.update_yaxes(title="Volume (R$ milhões)", rangemode="tozero")
+    ev = mostrar_fig(fig, 470, selecionavel=f"sc_{chave}_{idx}")
+    try:
+        pts = ev.selection.points if ev and ev.selection else []
+        if pts and pts[0].get("customdata"):
+            ir(v="cra", id=pts[0]["customdata"][0])
+    except Exception:
+        pass
+    st.markdown('<div class="src">Fonte: carteiras publicadas pelos fundos. Taxa como informada pelo fundo.</div>', unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        # 2. Taxa média ponderada por setor (colunas)
+        s = d.groupby("Setor_G").apply(lambda g: (g["tx"] * g["Valor_RS"]).sum() / g["Valor_RS"].sum(), include_groups=False).sort_values(ascending=False)
+        titulo_fig(f"Taxa média por setor, {idx}", "Média ponderada pelo volume, % a.a.")
+        fig = go.Figure(go.Bar(x=s.index, y=s.values, marker_color=[cmap[k] for k in s.index],
+                               text=[f"{num_br(v, 2)}%" for v in s.values], textposition="outside", cliponaxis=False))
+        fig.update_yaxes(ticksuffix="%", range=[0, s.max() * 1.22])
+        mostrar_fig(fig, 330)
+    with c2:
+        # 3. Volume por faixa de taxa (histograma)
+        lo, hi = np.floor(d["tx"].min()), np.ceil(d["tx"].max()) + 1
+        faixas = pd.cut(d["tx"], bins=np.arange(lo, hi + 0.01, 1.0), right=False)
+        hf = d.groupby(faixas, observed=True)["mi"].sum()
+        titulo_fig(f"Volume por faixa de taxa, {idx}", "R$ milhões por faixa de 1 ponto")
+        rot = [f"{num_br(i.left, 0)}% a {num_br(i.right, 0)}%" for i in hf.index]
+        fig = go.Figure(go.Bar(x=rot, y=hf.values, marker_color=BLUE, text=[num_br(v, 1) for v in hf.values], textposition="outside", cliponaxis=False))
+        fig.update_yaxes(range=[0, hf.max() * 1.22])
+        mostrar_fig(fig, 330)
+
+    c3, c4 = st.columns(2, gap="large")
+    with c3:
+        # 4. Vencimentos por ano (colunas), todos os indexadores
+        v = b[b["Vencimento"].notna()].copy()
+        if len(v):
+            v["Ano"] = v["Vencimento"].astype(str).str[:4]
+            s = v.groupby("Ano")["Valor_RS"].sum() / 1e6
+            titulo_fig("Vencimentos por ano", "Volume das posições com vencimento informado, R$ milhões")
+            fig = go.Figure(go.Bar(x=s.index, y=s.values, marker_color=NAVY, text=[num_br(x_, 1) for x_ in s.values], textposition="outside", cliponaxis=False))
+            fig.update_xaxes(type="category")
+            fig.update_yaxes(range=[0, s.max() * 1.22])
+            mostrar_fig(fig, 330)
+            st.markdown(f'<div class="src">{len(v)} de {len(b)} posições informam vencimento.</div>', unsafe_allow_html=True)
+    with c4:
+        # 5. Maiores devedores (% do PL ou do volume)
+        dv = b[b["Devedor_Final"].notna()].groupby("Devedor_Final")["Valor_RS"].sum().sort_values(ascending=False).head(10)
+        if len(dv):
+            base_ = pl if pl else b["Valor_RS"].sum()
+            titulo_fig("Maiores devedores", "% do PL" if pl else "% do volume")
+            fig = go.Figure(go.Bar(x=dv.index, y=dv.values / base_ * 100, marker_color=ORANGE,
+                                   text=[f"{num_br(x_ / base_ * 100, 1)}%" for x_ in dv.values], textposition="outside", cliponaxis=False))
+            fig.update_yaxes(ticksuffix="%", range=[0, dv.max() / base_ * 125])
+            fig.update_xaxes(tickangle=-30)
+            mostrar_fig(fig, 330)
+    return idx
+
+
+
+def painel_rankings(x, chave, idx, pl=None):
+    """Rankings de operações e devedores, no mesmo indexador dos gráficos. Linhas clicáveis."""
+    b = _base(x)
+    if b.empty or idx is None:
+        return
+    st.markdown('<div class="h2">Rankings</div>', unsafe_allow_html=True)
+    a1, a2 = st.columns([1, 2], vertical_alignment="bottom")
+    n = a1.select_slider("Tamanho", options=[5, 10, 15, 20], value=10, key=f"rk_n_{chave}")
+    com_cotas = a2.toggle("Incluir cotas de Fiagro e FIDC nos rankings de taxa", value=False, key=f"rk_c_{chave}",
+                          help="Cotas de fundos não têm uma taxa contratada como um CRA; por padrão ficam fora dos rankings de taxa.")
+    d = b[b["Grupo_Idx"] == idx]
+    # operação: o mesmo código somado em todos os fundos
+    op = d.groupby("Codigo").apply(lambda g: pd.Series({
+        "Ativo": g["Ativo"].iloc[0], "Tipo": g["Tipo_Ativo"].iloc[0], "Devedor": g["Devedor_Final"].iloc[0],
+        "Fundos": ", ".join(sorted(set(g["Fundo"]))), "Valor": g["Valor_RS"].sum(),
+        "Taxa": (g["Taxa_aa"] * g["Valor_RS"]).sum() / g["Valor_RS"].sum(), "Indexador": g["Indexador"].iloc[0]}), include_groups=False).reset_index()
+    base_pct = pl if pl else b["Valor_RS"].sum()
+    rot_pct = "% do PL" if pl else "% do total"
+
+    def linhas_op(t):
+        return [(link(v="cra", id=r["Codigo"]), [f"<b>{i}</b>", f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>",
+                                                 H(r["Devedor"]) if not vazio(r["Devedor"]) else "—", H(r["Fundos"]),
+                                                 taxa_txt(r["Taxa"], r["Indexador"]), mil(r["Valor"]), pct(r["Valor"] / base_pct), bdg_situacao(situacao(r["Codigo"]))])
+                for i, (_, r) in enumerate(t.iterrows(), 1)]
+    cab = [("#", True), ("Operação", False), ("Devedor", False), ("Fundo", False), ("Taxa", False), ("Valor (R$ mil)", True), (rot_pct, True), ("Situação", False)]
+
+    st.markdown(f'<div class="ft">Maiores operações por volume, {idx}</div>', unsafe_allow_html=True)
+    st.markdown(tabela_html(cab, linhas_op(op.sort_values("Valor", ascending=False).head(n))), unsafe_allow_html=True)
+
+    tx = op if com_cotas else op[~op["Tipo"].astype(str).str.startswith("Cota")]
+    c1, c2 = st.columns(2, gap="large")
+    cab_c = [("#", True), ("Operação", False), ("Fundo", False), ("Taxa", False), ("Valor (R$ mil)", True)]
+
+    def linhas_c(t):
+        return [(link(v="cra", id=r["Codigo"]), [f"<b>{i}</b>", f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>", H(r["Fundos"]),
+                                                 taxa_txt(r["Taxa"], r["Indexador"]), mil(r["Valor"])]) for i, (_, r) in enumerate(t.iterrows(), 1)]
+    with c1:
+        st.markdown(f'<div class="ft">Maiores taxas, {idx}</div>', unsafe_allow_html=True)
+        st.markdown(tabela_html(cab_c, linhas_c(tx.sort_values(["Taxa", "Valor"], ascending=[False, False]).head(n))), unsafe_allow_html=True)
+    with c2:
+        st.markdown(f'<div class="ft">Menores taxas, {idx}</div>', unsafe_allow_html=True)
+        st.markdown(tabela_html(cab_c, linhas_c(tx.sort_values(["Taxa", "Valor"], ascending=[True, False]).head(n))), unsafe_allow_html=True)
+
+    dv = d[d["Devedor_Final"].notna()].groupby("Devedor_Final").apply(lambda g: pd.Series({
+        "Ops": g["Codigo"].nunique(), "Fundos": ", ".join(sorted(set(g["Fundo"]))), "Valor": g["Valor_RS"].sum(),
+        "Taxa": (g["Taxa_aa"] * g["Valor_RS"]).sum() / g["Valor_RS"].sum(), "Indexador": g["Indexador"].iloc[0]}), include_groups=False)
+    if len(dv):
+        dv = dv.reset_index().sort_values("Valor", ascending=False).head(n)
+        st.markdown(f'<div class="ft">Maiores devedores, {idx}</div>', unsafe_allow_html=True)
+        st.markdown(tabela_html([("#", True), ("Devedor", False), ("Operações", True), ("Fundo", False), ("Taxa média", False), ("Valor (R$ mil)", True), (rot_pct, True)],
+                                [(link(v="devedor", d=r["Devedor_Final"]), [f"<b>{i}</b>", f"<b>{H(r['Devedor_Final'])}</b><span class='sub'>{H(grupo_de(r['Devedor_Final']) or '')}</span>",
+                                                                            str(int(r["Ops"])), H(r["Fundos"]), taxa_txt(r["Taxa"], r["Indexador"]), mil(r["Valor"]),
+                                                                            pct(r["Valor"] / base_pct)]) for i, (_, r) in enumerate(dv.iterrows(), 1)]),
+                    unsafe_allow_html=True)
+    st.markdown('<div class="src">Operação: o mesmo código somado em todos os fundos; taxa ponderada pelo valor. Taxa média do devedor ponderada pelo valor. '
+                'Rankings no mesmo indexador escolhido acima.</div>', unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
 # Topo, busca e navegação
 # ---------------------------------------------------------------------------
 Q = st.query_params
@@ -326,7 +505,7 @@ def trilha(*itens):
 
 
 def cabecalho(kicker, titulo, deck=""):
-    st.markdown(f'<div class="cab"><div class="k">{kicker}</div><div class="t">{H(titulo)}</div>'
+    st.markdown('<div class="cab">' + (f'<div class="k">{kicker}</div>' if kicker else "") + f'<div class="t">{H(titulo)}</div>'
                 + (f'<div class="d">{deck}</div>' if deck else "") + "</div>", unsafe_allow_html=True)
 
 
@@ -336,7 +515,7 @@ def cabecalho(kicker, titulo, deck=""):
 if busca and len(busca.strip()) >= 2:
     q = norm(busca)
     trilha(("Busca", None))
-    cabecalho("Busca", f"Resultados para “{busca.strip()}”")
+    cabecalho("", f"Resultados para “{busca.strip()}”")
     linhas = []
     for f, r in FUN_ULT.iterrows():
         if q in norm(f) or q in norm(r.get("Nome_Fundo")) or q in norm(r.get("Gestora")):
@@ -362,7 +541,7 @@ if busca and len(busca.strip()) >= 2:
 # ---------------------------------------------------------------------------
 def tela_fundos():
     trilha(("Fundos", None))
-    cabecalho("Visão de mercado", "Fundos", "Quanto cada fundo tem de patrimônio líquido. Clique num fundo para abrir a carteira.")
+    cabecalho("", "Fundos", "Patrimônio líquido de cada fundo. Clique num fundo para abrir a carteira.")
     pf = FUN_ULT.reset_index()
     pf = pf[pf["PL_RS"].notna()].sort_values("PL_RS", ascending=False)
     if pf.empty:
@@ -385,9 +564,8 @@ def tela_fundos():
             sub = H(r.get("Gestora")) + ("" if r["Fundo"] in FUNDOS_COM_CARTEIRA else " · carteira não carregada")
             linhas.append((link(v="fundo", f=r["Fundo"]), [
                 f"<b>{H(r['Fundo'])}</b><span class='sub'>{sub}</span>",
-                f'<div class="bar" style="width:{r["PL_RS"] / mx * 100:.0f}%"></div>', f"<b>{brl(r['PL_RS'])}</b>",
-                pct(r["PL_RS"] / tot), str(n_at) if n_at else "—"]))
-        st.markdown(tabela_html([("Fundo", False), ("Patrimônio líquido", False), ("", True), ("% do total", True), ("Ativos", True)], linhas), unsafe_allow_html=True)
+                f"<b>{brl(r['PL_RS'])}</b>", pct(r["PL_RS"] / tot), str(n_at) if n_at else "—"]))
+        st.markdown(tabela_html([("Fundo", False), ("Patrimônio líquido", True), ("% do total", True), ("Ativos", True)], linhas), unsafe_allow_html=True)
     else:
         g = pf.groupby("Gestora").agg(Fundos=("Fundo", list), PL=("PL_RS", "sum")).reset_index().sort_values("PL", ascending=False)
         if filtro:
@@ -399,11 +577,22 @@ def tela_fundos():
             n_at = int(CART["Fundo"].isin(r["Fundos"]).sum())
             alvo = link(v="fundo", f=r["Fundos"][0]) if len(r["Fundos"]) == 1 else None
             linhas.append((alvo, [f"<b>{H(r['Gestora'])}</b><span class='sub'>{H(', '.join(r['Fundos']))}</span>", str(len(r["Fundos"])),
-                                  f'<div class="bar" style="width:{r["PL"] / mx * 100:.0f}%"></div>', f"<b>{brl(r['PL'])}</b>", pct(r["PL"] / tot),
+                                  f"<b>{brl(r['PL'])}</b>", pct(r["PL"] / tot),
                                   str(n_at) if n_at else "—"]))
-        st.markdown(tabela_html([("Gestora", False), ("Fundos", True), ("Patrimônio líquido", False), ("", True), ("% do total", True), ("Ativos", True)], linhas),
+        st.markdown(tabela_html([("Gestora", False), ("Fundos", True), ("Patrimônio líquido", True), ("% do total", True), ("Ativos", True)], linhas),
                     unsafe_allow_html=True)
     st.markdown('<div class="src">Fonte: relatórios mensais dos fundos (aba Fundos da planilha).</div>', unsafe_allow_html=True)
+    if len(pf) > 1:
+        top = pf.head(15)
+        titulo_fig("Patrimônio líquido por fundo", "R$ milhões")
+        fig = go.Figure(go.Bar(x=top["Fundo"], y=top["PL_RS"] / 1e6, marker_color=NAVY, text=[num_br(v / 1e6, 0) for v in top["PL_RS"]],
+                               textposition="outside", cliponaxis=False))
+        fig.update_yaxes(range=[0, top["PL_RS"].max() / 1e6 * 1.2])
+        mostrar_fig(fig, 340)
+    if len(CART):
+        st.markdown('<div class="h2">Mercado: carteiras carregadas</div>', unsafe_allow_html=True)
+        _i = painel_graficos(CART, "home")
+        painel_rankings(CART, "home", _i)
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +629,10 @@ def tela_fundo(f):
         st.markdown(f'<div class="alerta"><b>Atenção:</b> {len(alertas)} ativo(s) da carteira constam como vencidos e não repactuados nos documentos da emissão: {nomes}.</div>',
                     unsafe_allow_html=True)
 
+    st.markdown('<div class="h2">Análise da carteira</div>', unsafe_allow_html=True)
+    _i = painel_graficos(x, f"fundo_{f}", pl=pl)
+    painel_rankings(x, f"fundo_{f}", _i, pl=pl)
+
     st.markdown('<div class="h2">Carteira</div>', unsafe_allow_html=True)
     st.markdown('<p class="nota">Clique numa linha para abrir a ficha do ativo.</p>', unsafe_allow_html=True)
     filtro = st.radio("Mostrar", ["Todos", "CRA", "Cotas de fundos"], horizontal=True, label_visibility="collapsed", key="f_tipo")
@@ -458,23 +651,6 @@ def tela_fundo(f):
     st.markdown(tabela_html([("Ativo", False), ("Tipo", False), ("Devedor", False), ("Taxa", False), ("Valor (R$ mil)", True),
                              ("% do PL", True), ("Vencimento", False), ("Situação", False)], linhas), unsafe_allow_html=True)
     st.markdown(f'<div class="src">Fonte: {H(r.get("Fonte"))}. Taxa e vencimento como informados pelo fundo.</div>', unsafe_allow_html=True)
-
-    st.markdown('<div class="h2">Composição</div>', unsafe_allow_html=True)
-    g1, g2 = st.columns(2, gap="large")
-    with g1:
-        s = x[x["Tipo_Ativo"] != "Caixa"].groupby(x["Setor"].fillna("Sem setor (cotas de fundos)"))["Valor_RS"].sum().sort_values()
-        fig = go.Figure(go.Bar(x=s.values / 1e6, y=s.index, orientation="h", marker_color=BLUE,
-                               text=[f"{num_br(v / 1e6, 1)}" for v in s.values], textposition="outside", cliponaxis=False))
-        fig.update_xaxes(showticklabels=False, range=[0, s.max() / 1e6 * 1.3])
-        st.markdown("**Por setor** · R$ milhões", unsafe_allow_html=True)
-        mostrar_fig(fig, 60 + 34 * len(s))
-    with g2:
-        s = x[x["Tipo_Ativo"] != "Caixa"].groupby("Devedor_Final")["Valor_RS"].sum().sort_values().tail(10)
-        fig = go.Figure(go.Bar(x=s.values / pl * 100, y=s.index, orientation="h", marker_color=NAVY,
-                               text=[f"{num_br(v / pl * 100, 1)}%" for v in s.values], textposition="outside", cliponaxis=False))
-        fig.update_xaxes(showticklabels=False, range=[0, s.max() / pl * 130])
-        st.markdown("**Maiores devedores** · % do PL (CRAs; cotas de fundos não têm devedor único)", unsafe_allow_html=True)
-        mostrar_fig(fig, 60 + 34 * len(s))
 
     outros = [o for o in FUNDOS_COM_CARTEIRA if o != f]
     st.markdown('<div class="h2">Comparação com outros fundos</div>', unsafe_allow_html=True)
@@ -589,6 +765,9 @@ def tela_cra(cod):
                         f'({pct(anual / c["Valor_Total_RS"], 2)} da emissão) e {brl(flat)} na emissão.</p>', unsafe_allow_html=True)
 
     if len(pos):
+        st.markdown('<div class="h2">Onde este ativo está entre os demais</div>', unsafe_allow_html=True)
+        st.markdown('<p class="nota">O contorno vermelho marca este ativo no conjunto das carteiras que o detêm.</p>', unsafe_allow_html=True)
+        painel_graficos(CART[CART["Fundo"].isin(pos["Fundo"].unique())], f"cra_{cod}", destaque=cod)
         st.markdown('<div class="h2">Fundos que detêm este ativo</div>', unsafe_allow_html=True)
         st.markdown(tabela_html([("Fundo", False), ("Mês", False), ("Valor (R$ mil)", True), ("% do PL", True), ("Taxa informada", False), ("Vencimento informado", False)],
                                 [(link(v="fundo", f=r["Fundo"]), [f"<b>{H(r['Fundo'])}</b>", mes_br(r.get("Mes_Ref")), mil(r["Valor_RS"]), pct(r["Pct_PL"]),
@@ -652,7 +831,10 @@ def tela_devedor(dev):
 # ---------------------------------------------------------------------------
 def tela_ativos():
     trilha(("Ativos", None))
-    cabecalho("Visão de mercado", "Ativos", "Todos os ativos das carteiras carregadas. Clique para abrir a ficha.")
+    cabecalho("", "Ativos", "Todos os ativos das carteiras carregadas. Clique num ativo para abrir a ficha.")
+    _i = painel_graficos(CART, "ativos")
+    painel_rankings(CART, "ativos", _i)
+    st.markdown('<div class="h2">Lista de ativos</div>', unsafe_allow_html=True)
     g = CART[CART["Tipo_Ativo"] != "Caixa"].groupby("Codigo").agg(Ativo=("Ativo", "first"), Tipo=("Tipo_Ativo", "first"), Devedor=("Devedor_Final", "first"),
                                                                 Indexador=("Indexador", "first"), Taxa=("Taxa_aa", "mean"), Valor=("Valor_RS", "sum"),
                                                                 Fundos=("Fundo", lambda s: ", ".join(sorted(set(s))))).reset_index().sort_values("Valor", ascending=False)
@@ -665,7 +847,7 @@ def tela_ativos():
 
 def tela_devedores():
     trilha(("Devedores", None))
-    cabecalho("Visão de mercado", "Devedores", "Quem toma crédito nas carteiras carregadas. Clique para ver as operações.")
+    cabecalho("", "Devedores", "Quem toma crédito nas carteiras carregadas. Clique num devedor para ver as operações.")
     x = CART[CART["Devedor_Final"].notna() & (CART["Tipo_Ativo"] != "Caixa")]
     g = x.groupby("Devedor_Final").agg(Ops=("Codigo", "nunique"), Valor=("Valor_RS", "sum"), Fundos=("Fundo", "nunique")).reset_index().sort_values("Valor", ascending=False)
     st.markdown(tabela_html([("Devedor", False), ("Operações", True), ("Fundos", True), ("Posição (R$ mil)", True)],
