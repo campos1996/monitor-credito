@@ -57,6 +57,14 @@ html, body, .stApp, button, input, select, textarea {{ font-family: 'Inter', 'Se
 .nota {{ font-size: 15px; color: #3A3E44; line-height: 1.55; }}
 .ft {{ font-size: 17px; font-weight: 700; color: {INK}; margin-top: 18px; }}
 .fs {{ font-size: 13.5px; color: {MUTED}; margin-bottom: 2px; }}
+.pq {{ font-size: 12px; font-weight: 600; color: {BLUE}; text-transform: uppercase; letter-spacing: 0.04em; margin: 4px 0 0; }}
+.al {{ display: flex; gap: 12px; align-items: baseline; padding: 12px 16px; margin: 0 0 8px; border-radius: 6px; font-size: 15px; line-height: 1.5; border: 1px solid {LINE}; }}
+.al a {{ color: {BLUE}; font-weight: 600; text-decoration: none; white-space: nowrap; }}
+.al .nv {{ flex: 0 0 74px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }}
+.al.crit {{ background: #FBEAEA; border-color: #F1C9C9; }} .al.crit .nv {{ color: #8E1B1B; }}
+.al.alto {{ background: #FFF1E6; border-color: #F5D3B8; }} .al.alto .nv {{ color: #9A3B0B; }}
+.al.medio {{ background: #FFF8E1; border-color: #F0E0A8; }} .al.medio .nv {{ color: #7A5B00; }}
+.al.info {{ background: #F5F7FA; }} .al.info .nv {{ color: {MUTED}; }}
 .src {{ font-size: 12px; color: {MUTED}; margin-top: 4px; }}
 .alerta {{ background: #FBEAEA; border-left: 5px solid {RED}; padding: 14px 18px; margin: 4px 0 20px; color: #6E1414; font-size: 15.5px; }}
 .alerta b {{ color: #8E1B1B; }}
@@ -421,86 +429,51 @@ def painel_graficos(x, chave, pl=None, destaque=None):
 
 
 
-def painel_rankings(x, chave, idx, pl=None):
-    """Rankings de operações e devedores, no mesmo indexador dos gráficos. Linhas clicáveis."""
-    b = _base(x)
-    if b.empty or idx is None:
-        return
-    st.markdown('<div class="h2">Rankings</div>', unsafe_allow_html=True)
-    a1, a2 = st.columns([1, 2], vertical_alignment="bottom")
-    n = a1.select_slider("Tamanho", options=[5, 10, 15, 20], value=10, key=f"rk_n_{chave}")
-    com_cotas = a2.toggle("Incluir cotas de Fiagro e FIDC nos rankings de taxa", value=False, key=f"rk_c_{chave}",
-                          help="Cotas de fundos não têm uma taxa contratada como um CRA; por padrão ficam fora dos rankings de taxa.")
-    d = b[b["Grupo_Idx"] == idx]
-    # operação: o mesmo código somado em todos os fundos
-    op = d.groupby("Codigo").apply(lambda g: pd.Series({
-        "Ativo": g["Ativo"].iloc[0], "Tipo": g["Tipo_Ativo"].iloc[0], "Devedor": g["Devedor_Final"].iloc[0],
-        "Fundos": ", ".join(sorted(set(g["Fundo"]))), "Valor": g["Valor_RS"].sum(),
-        "Taxa": (g["Taxa_aa"] * g["Valor_RS"]).sum() / g["Valor_RS"].sum(), "Indexador": g["Indexador"].iloc[0]}), include_groups=False).reset_index()
-    base_pct = pl if pl else b["Valor_RS"].sum()
-    rot_pct = "% do PL" if pl else "% do total"
-
-    def linhas_op(t):
-        return [(link(v="cra", id=r["Codigo"]), [f"<b>{i}</b>", f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>",
-                                                 H(r["Devedor"]) if not vazio(r["Devedor"]) else "—", H(r["Fundos"]),
-                                                 taxa_txt(r["Taxa"], r["Indexador"]), mil(r["Valor"]), pct(r["Valor"] / base_pct), bdg_situacao(situacao(r["Codigo"]))])
-                for i, (_, r) in enumerate(t.iterrows(), 1)]
-    cab = [("#", True), ("Operação", False), ("Devedor", False), ("Fundo", False), ("Taxa", False), ("Valor (R$ mil)", True), (rot_pct, True), ("Situação", False)]
-
-    st.markdown(f'<div class="ft">Maiores operações por volume, {idx}</div>', unsafe_allow_html=True)
-    st.markdown(tabela_html(cab, linhas_op(op.sort_values("Valor", ascending=False).head(n))), unsafe_allow_html=True)
-
-    tx = op if com_cotas else op[~op["Tipo"].astype(str).str.startswith("Cota")]
-    c1, c2 = st.columns(2, gap="large")
-    cab_c = [("#", True), ("Operação", False), ("Fundo", False), ("Taxa", False), ("Valor (R$ mil)", True)]
-
-    def linhas_c(t):
-        return [(link(v="cra", id=r["Codigo"]), [f"<b>{i}</b>", f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>", H(r["Fundos"]),
-                                                 taxa_txt(r["Taxa"], r["Indexador"]), mil(r["Valor"])]) for i, (_, r) in enumerate(t.iterrows(), 1)]
-    with c1:
-        st.markdown(f'<div class="ft">Maiores taxas, {idx}</div>', unsafe_allow_html=True)
-        st.markdown(tabela_html(cab_c, linhas_c(tx.sort_values(["Taxa", "Valor"], ascending=[False, False]).head(n))), unsafe_allow_html=True)
-    with c2:
-        st.markdown(f'<div class="ft">Menores taxas, {idx}</div>', unsafe_allow_html=True)
-        st.markdown(tabela_html(cab_c, linhas_c(tx.sort_values(["Taxa", "Valor"], ascending=[True, False]).head(n))), unsafe_allow_html=True)
-
-    dv = d[d["Devedor_Final"].notna()].groupby("Devedor_Final").apply(lambda g: pd.Series({
-        "Ops": g["Codigo"].nunique(), "Fundos": ", ".join(sorted(set(g["Fundo"]))), "Valor": g["Valor_RS"].sum(),
-        "Taxa": (g["Taxa_aa"] * g["Valor_RS"]).sum() / g["Valor_RS"].sum(), "Indexador": g["Indexador"].iloc[0]}), include_groups=False)
-    if len(dv):
-        dv = dv.reset_index().sort_values("Valor", ascending=False).head(n)
-        st.markdown(f'<div class="ft">Maiores devedores, {idx}</div>', unsafe_allow_html=True)
-        st.markdown(tabela_html([("#", True), ("Devedor", False), ("Operações", True), ("Fundo", False), ("Taxa média", False), ("Valor (R$ mil)", True), (rot_pct, True)],
-                                [(link(v="devedor", d=r["Devedor_Final"]), [f"<b>{i}</b>", f"<b>{H(r['Devedor_Final'])}</b><span class='sub'>{H(grupo_de(r['Devedor_Final']) or '')}</span>",
-                                                                            str(int(r["Ops"])), H(r["Fundos"]), taxa_txt(r["Taxa"], r["Indexador"]), mil(r["Valor"]),
-                                                                            pct(r["Valor"] / base_pct)]) for i, (_, r) in enumerate(dv.iterrows(), 1)]),
-                    unsafe_allow_html=True)
-    st.markdown('<div class="src">Operação: o mesmo código somado em todos os fundos; taxa ponderada pelo valor. Taxa média do devedor ponderada pelo valor. '
-                'Rankings no mesmo indexador escolhido acima.</div>', unsafe_allow_html=True)
+# ---------------------------------------------------------------------------
+# Parâmetros gerenciais (barra lateral)
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown("### Limites de referência")
+    LIM_DEV = st.number_input("Limite por devedor (% do PL)", 1.0, 50.0, 10.0, 0.5) / 100
+    LIM_SET = st.number_input("Limite por setor (% do PL)", 5.0, 100.0, 35.0, 5.0) / 100
+    LIM_LTV = st.number_input("LTV de atenção (%)", 10.0, 100.0, 60.0, 5.0) / 100
+    JANELA = st.select_slider("Agenda de pagamentos", options=[3, 6, 12, 24], value=12, format_func=lambda m: f"{m} meses")
+    st.caption("Os limites servem só para os alertas e para o espaço disponível por devedor. Ajuste à política do fundo.")
 
 # ---------------------------------------------------------------------------
-# Topo, busca e navegação
+# Topo: nome, fundo e navegação por público
 # ---------------------------------------------------------------------------
 Q = st.query_params
-V = Q.get("v", "fundos")
+V = Q.get("v", "resumo")
+fundos_cart = sorted(FUNDOS_COM_CARTEIRA)
+F = Q.get("f", fundos_cart[0] if fundos_cart else "")
+if F not in fundos_cart and fundos_cart:
+    F = fundos_cart[0]
+RF = FUN_ULT.loc[F] if F in FUN_ULT.index else pd.Series(dtype=object)
+PL = float(RF.get("PL_RS")) if not vazio(RF.get("PL_RS")) else None
+X = CART[CART["Fundo"] == F].copy()
 
 st.markdown(f'<div class="topo"><div class="t">Monitor de Crédito</div>'
-            f'<div class="s">{len(FUN_ULT)} fundo{"s" if len(FUN_ULT) != 1 else ""} na base · {len(FUNDOS_COM_CARTEIRA)} com carteira carregada · '
-            f'{len(CRA)} CRA com documentos</div></div>',
+            f'<div class="s">{H(F)} · {H(RF.get("Gestora"))} · '
+            + (mes_br(RF.get("Mes_Ref")) if not vazio(RF.get("Mes_Ref")) else "mês de referência não informado") + "</div></div>",
             unsafe_allow_html=True)
 
-c1, c2, c3, c4 = st.columns([1, 1, 1, 2.4], vertical_alignment="bottom")
-for col, rot, alvo in [(c1, "Fundos", "fundos"), (c2, "Ativos", "ativos"), (c3, "Devedores", "devedores")]:
-    ativo = V == alvo or (alvo == "fundos" and V == "fundo") or (alvo == "ativos" and V == "cra") or (alvo == "devedores" and V == "devedor")
-    if col.button(rot, type="primary" if ativo else "secondary", use_container_width=True, key=f"nav_{alvo}"):
-        ir(v=alvo)
-busca = c4.text_input("Buscar", placeholder="Buscar fundo, código do ativo ou devedor", label_visibility="collapsed", key="busca")
+ABAS = [("resumo", "Resumo", "Dono da asset"), ("carteira", "Carteira", "Gestor do fundo"), ("riscos", "Riscos e agenda", "Gestor do fundo"),
+        ("originacao", "Originação", "Gestor de originação"), ("estruturacao", "Estruturação", "Gestor de estruturação")]
+cols = st.columns([1, 1, 1.15, 1, 1.1, 2], vertical_alignment="bottom")
+for col, (k, rot, _p) in zip(cols, ABAS):
+    if col.button(rot, type="primary" if V == k else "secondary", use_container_width=True, key=f"nav_{k}"):
+        ir(v=k, f=F)
+with cols[-1]:
+    if len(fundos_cart) > 1:
+        novo = st.selectbox("Fundo", fundos_cart, index=fundos_cart.index(F), label_visibility="collapsed")
+        if novo != F:
+            ir(v=V, f=novo)
+busca = st.text_input("Buscar", placeholder="Buscar ativo, código ou devedor", label_visibility="collapsed", key="busca")
 
 
 def trilha(*itens):
-    partes = []
-    for rot, href in itens:
-        partes.append(f'<a href="{href}" target="_self">{H(rot)}</a>' if href else f"<span>{H(rot)}</span>")
+    partes = [f'<a href="{href}" target="_self">{H(rot)}</a>' if href else f"<span>{H(rot)}</span>" for rot, href in itens]
     st.markdown('<div class="trilha">' + "  ›  ".join(partes) + "</div>", unsafe_allow_html=True)
 
 
@@ -509,164 +482,345 @@ def cabecalho(kicker, titulo, deck=""):
                 + (f'<div class="d">{deck}</div>' if deck else "") + "</div>", unsafe_allow_html=True)
 
 
+def para_quem(texto):
+    st.markdown(f'<div class="pq">Para: {H(texto)}</div>', unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Indicadores e alertas da carteira
+# ---------------------------------------------------------------------------
+def indicadores(x, pl):
+    cred = x[x["Tipo_Ativo"] != "Caixa"]
+    cra = x[x["Tipo_Ativo"] == "CRA"]
+    cotas = x[x["Tipo_Ativo"].astype(str).str.startswith("Cota")]
+    cx = x.loc[x["Tipo_Ativo"] == "Caixa", "Valor_RS"].sum()
+
+    def tx(idx):
+        z = cra[cra["Indexador"].astype(str).str.upper().str.startswith(idx) & cra["Taxa_aa"].notna()]
+        return ((z["Taxa_aa"] * z["Valor_RS"]).sum() / z["Valor_RS"].sum(), z["Valor_RS"].sum()) if len(z) else (None, 0)
+    dur = cra[cra["Duration_anos"].notna()]
+    dv = cred[cred["Devedor_Final"].notna()].groupby("Devedor_Final")["Valor_RS"].sum().sort_values(ascending=False)
+    venc = cred[cred["Codigo"].map(lambda c: "vencido" in norm(situacao(c)))]
+    return {"cred": cred, "cra": cra, "cotas": cotas, "caixa": cx, "cdi": tx("CDI"), "ipca": tx("IPCA"),
+            "dur": (dur["Duration_anos"] * dur["Valor_RS"]).sum() / dur["Valor_RS"].sum() if len(dur) else None,
+            "dev": dv, "top5": dv.head(5).sum() / pl if pl else None, "venc": venc}
+
+
+def agenda(x, meses):
+    """Amortizações e vencimentos previstos: pelo fluxo dos documentos ou, sem documentos, pelo vencimento informado pelo fundo."""
+    fim = HOJE + pd.DateOffset(months=meses)
+    linhas = []
+    for _, a in x[x["Tipo_Ativo"] == "CRA"].iterrows():
+        fl = FLX[FLX["Codigo_IF"] == a["Codigo"]] if len(FLX) else pd.DataFrame()
+        if len(fl):
+            saldo = 1.0
+            for _, p in fl.sort_values("Parcela").iterrows():
+                am = saldo * float(p["Pct_Amortizacao"] or 0)
+                saldo -= am
+                if am > 0 and pd.Timestamp(p["Data_Pagamento"]) <= fim:
+                    # só a parcela final conta como em atraso quando a emissão consta como vencida e não repactuada
+                    atras = pd.Timestamp(p["Data_Pagamento"]) < HOJE and saldo <= 1e-6
+                    linhas.append({"Data": pd.Timestamp(p["Data_Pagamento"]), "Codigo": a["Codigo"], "Ativo": a["Ativo"],
+                                   "Evento": "Amortização" + (" final" if saldo <= 1e-6 else ""), "Pct_Original": am, "Fonte": "Documento",
+                                   "Atrasado": atras and "vencido" in norm(situacao(a["Codigo"]))})
+        elif not vazio(a.get("Vencimento")):
+            try:
+                dt = pd.Timestamp(str(a["Vencimento"])[:7] + "-28")
+            except Exception:
+                continue
+            if HOJE <= dt <= fim:
+                linhas.append({"Data": dt, "Codigo": a["Codigo"], "Ativo": a["Ativo"], "Evento": "Vencimento", "Pct_Original": None,
+                               "Fonte": "Relatório do fundo (mês)", "Atrasado": False})
+    ag = pd.DataFrame(linhas)
+    if len(ag):
+        ag = ag[(ag["Data"] >= HOJE) | ag["Atrasado"]].sort_values("Data")
+    return ag
+
+
+def alertas(x, pl, ind):
+    al = []  # (nível, texto, link)
+    for _, a in ind["venc"].iterrows():
+        c = CRA_IDX.loc[a["Codigo"]] if a["Codigo"] in CRA_IDX.index else None
+        dias = (HOJE - pd.Timestamp(c["Data_Vencimento"])).days if c is not None and not vazio(c.get("Data_Vencimento")) else None
+        al.append(("crit", f"<b>{H(a['Ativo'])}</b> está vencido e não repactuado" + (f" há {dias} dias" if dias and dias > 0 else "")
+                   + f", com {pct(a['Valor_RS'] / pl)} do PL ({brl(a['Valor_RS'])}) e ainda marcado a {taxa_txt(a['Taxa_aa'], a['Indexador'])}.", link(v="cra", id=a["Codigo"], f=F)))
+    if pl:
+        for d, v in ind["dev"].items():
+            if v / pl > LIM_DEV:
+                al.append(("alto", f"<b>{H(d)}</b> soma {pct(v / pl)} do PL, acima do limite de {pct(LIM_DEV, 0)}.", link(v="devedor", d=d, f=F)))
+        st_ = ind["cred"].assign(S=ind["cred"]["Setor"].fillna("Cotas de fundos")).groupby("S")["Valor_RS"].sum()
+        for s, v in st_.items():
+            if v / pl > LIM_SET:
+                al.append(("medio", f"Setor <b>{H(s)}</b> concentra {pct(v / pl)} do PL, acima de {pct(LIM_SET, 0)}.", None))
+    for _, a in ind["cra"][ind["cra"]["LTV"].notna() & (ind["cra"]["LTV"] > LIM_LTV)].iterrows():
+        al.append(("medio", f"<b>{H(a['Ativo'])}</b> com LTV de {pct(a['LTV'], 0)}, acima de {pct(LIM_LTV, 0)}.", link(v="cra", id=a["Codigo"], f=F)))
+    ag = agenda(x, 3)
+    ag = ag[~ag["Atrasado"]] if len(ag) else ag
+    if len(ag):
+        al.append(("info", f"{len(ag)} pagamento(s) de amortização ou vencimento nos próximos 3 meses. Veja em Riscos e agenda.", link(v="riscos", f=F)))
+    sem = ind["cra"][~ind["cra"]["Codigo"].isin(CRA_IDX.index)]
+    if len(sem) and pl:
+        al.append(("info", f"{len(sem)} de {len(ind['cra'])} CRAs ({pct(sem['Valor_RS'].sum() / pl)} do PL) ainda sem documentos carregados.", link(v="estruturacao", f=F)))
+    return al
+
+
+def mostrar_alertas(al, limite=None):
+    rot = {"crit": ("Crítico", "crit"), "alto": ("Alto", "alto"), "medio": ("Atenção", "medio"), "info": ("Info", "info")}
+    if not al:
+        st.markdown('<div class="al info"><span class="nv">OK</span> Nenhum ponto de atenção pelos limites definidos.</div>', unsafe_allow_html=True)
+        return
+    for nv, txt, href in al[:limite] if limite else al:
+        r, cls = rot[nv]
+        extra = f' <a href="{href}" target="_self">Abrir ›</a>' if href else ""
+        st.markdown(f'<div class="al {cls}"><span class="nv">{r}</span> {txt}{extra}</div>', unsafe_allow_html=True)
+
+
+def barras_h(series, titulo, sub, fmt, cor=NAVY, altura=None, limite=None):
+    titulo_fig(titulo, sub)
+    s = series.sort_values()
+    fig = go.Figure(go.Bar(x=s.values, y=s.index, orientation="h", marker_color=cor, text=[fmt(v) for v in s.values], textposition="outside", cliponaxis=False))
+    if limite is not None:
+        fig.add_vline(x=limite, line=dict(color=RED, dash="dash", width=1))
+    fig.update_xaxes(showticklabels=False, range=[0, max(s.max(), limite or 0) * 1.3])
+    mostrar_fig(fig, altura or 60 + 32 * len(s))
+
+
+# ---------------------------------------------------------------------------
+# Resumo (dono da asset)
+# ---------------------------------------------------------------------------
+def tela_resumo():
+    para_quem("dono da asset e diretoria")
+    cabecalho("", f"Resumo do {F}", H(RF.get("Nome_Fundo")))
+    if X.empty:
+        st.info("Carteira não carregada.")
+        return
+    ind = indicadores(X, PL)
+    cdi, ipca = ind["cdi"], ind["ipca"]
+    kpis([("Patrimônio líquido", brl(PL), f"{num_br(RF.get('Cotas_Emitidas'))} cotas"),
+          ("Carrego em CDI+", taxa_txt(cdi[0], "CDI") if cdi[0] else "—", f"{pct(cdi[1] / PL)} do PL" if PL else ""),
+          ("Carrego em IPCA+", taxa_txt(ipca[0], "IPCA") if ipca[0] else "—", f"{pct(ipca[1] / PL)} do PL" if PL else ""),
+          ("Em evento de crédito", pct(ind["venc"]["Valor_RS"].sum() / PL) if PL else "—", f"{len(ind['venc'])} ativo(s) vencido(s)"),
+          ("5 maiores devedores", pct(ind["top5"]) if ind["top5"] is not None else "—", "do PL"),
+          ("Duration média", f"{num_br(ind['dur'], 1)} anos" if ind["dur"] else "—", "CRAs com duration")])
+    st.markdown('<div class="h2">Pontos de atenção</div>', unsafe_allow_html=True)
+    mostrar_alertas(alertas(X, PL, ind))
+
+    st.markdown('<div class="h2">Onde está o dinheiro</div>', unsafe_allow_html=True)
+    g1, g2 = st.columns(2, gap="large")
+    with g1:
+        aloc = pd.Series({"CRA": ind["cra"]["Valor_RS"].sum(), "Cotas de Fiagro e FIDC": ind["cotas"]["Valor_RS"].sum(), "Caixa": ind["caixa"]})
+        barras_h(aloc / PL * 100, "Alocação por tipo", "% do PL", lambda v: f"{num_br(v, 1)}%", BLUE)
+    with g2:
+        s = ind["cred"].assign(S=ind["cred"]["Setor"].fillna("Cotas de fundos")).groupby("S")["Valor_RS"].sum() / PL * 100
+        barras_h(s, "Alocação por setor", "% do PL; linha vermelha = limite de referência", lambda v: f"{num_br(v, 1)}%", NAVY, limite=LIM_SET * 100)
+    g3, g4 = st.columns(2, gap="large")
+    with g3:
+        barras_h(ind["dev"].head(8) / PL * 100, "Maiores devedores", "% do PL; linha vermelha = limite por devedor", lambda v: f"{num_br(v, 1)}%", ORANGE,
+                 limite=LIM_DEV * 100)
+    with g4:
+        idx = ind["cra"].assign(I=np.where(ind["cra"]["Indexador"].astype(str).str.upper().str.startswith("IPCA"), "IPCA+", "CDI+")).groupby("I")["Valor_RS"].sum() / PL * 100
+        barras_h(idx, "CRAs por indexador", "% do PL", lambda v: f"{num_br(v, 1)}%", BLUE)
+    st.markdown(f'<div class="src">Fonte: {H(RF.get("Fonte"))}; documentos das emissões quando carregados.</div>', unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Carteira (gestor do fundo)
+# ---------------------------------------------------------------------------
+def tela_carteira():
+    para_quem("gestor do fundo")
+    cabecalho("", "Carteira", "Clique num ativo para abrir a ficha completa.")
+    if X.empty:
+        st.info("Carteira não carregada.")
+        return
+    a, b, c = st.columns([1.3, 1.3, 2], vertical_alignment="bottom")
+    tipo = a.selectbox("Tipo", ["Todos", "CRA", "Cotas de fundos", "Caixa"])
+    setores = ["Todos"] + sorted(X["Setor"].dropna().unique())
+    setor = b.selectbox("Setor", setores)
+    y = X.copy()
+    if tipo == "CRA":
+        y = y[y["Tipo_Ativo"] == "CRA"]
+    elif tipo == "Cotas de fundos":
+        y = y[y["Tipo_Ativo"].astype(str).str.startswith("Cota")]
+    elif tipo == "Caixa":
+        y = y[y["Tipo_Ativo"] == "Caixa"]
+    if setor != "Todos":
+        y = y[y["Setor"] == setor]
+    c.markdown(f'<div class="src" style="text-align:right">{len(y)} posições · {brl(y["Valor_RS"].sum())} · {pct(y["Valor_RS"].sum() / PL)} do PL</div>',
+               unsafe_allow_html=True)
+    linhas = []
+    for _, r in y.sort_values("Valor_RS", ascending=False).iterrows():
+        if r["Tipo_Ativo"] == "Caixa":
+            linhas.append((None, ["<b>Caixa</b>", "—", "—", "—", "—", "—", mil(r["Valor_RS"]), pct(r["Pct_PL"]), ""]))
+            continue
+        ltv = r.get("LTV")
+        ltv_txt = "—" if vazio(ltv) else (f'<span class="bdg red">{pct(ltv, 0)}</span>' if ltv > LIM_LTV else pct(ltv, 0))
+        linhas.append((link(v="cra", id=r["Codigo"], f=F), [
+            f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])} · {H(r['Tipo_Ativo'])}</span>",
+            H(r["Devedor_Final"]) if not vazio(r["Devedor_Final"]) else "—", H(r.get("Setor")) if not vazio(r.get("Setor")) else "—",
+            taxa_txt(r["Taxa_aa"], r["Indexador"]), mes_br(r.get("Vencimento")),
+            num_br(r.get("Duration_anos"), 1) if not vazio(r.get("Duration_anos")) else "—", mil(r["Valor_RS"]), pct(r["Pct_PL"]),
+            ltv_txt + " " + bdg_situacao(situacao(r["Codigo"]))]))
+    st.markdown(tabela_html([("Ativo", False), ("Devedor", False), ("Setor", False), ("Taxa", False), ("Vencimento", False), ("Duration", True),
+                             ("Valor (R$ mil)", True), ("% do PL", True), ("LTV · situação", False)], linhas), unsafe_allow_html=True)
+    st.markdown(f'<div class="src">Fonte: {H(RF.get("Fonte"))}. Taxa, vencimento, duration e LTV como informados pelo fundo.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="h2">Análise</div>', unsafe_allow_html=True)
+    painel_graficos(X, f"cart_{F}", pl=PL)
+
+
+# ---------------------------------------------------------------------------
+# Riscos e agenda (gestor do fundo)
+# ---------------------------------------------------------------------------
+def tela_riscos():
+    para_quem("gestor do fundo e comitê de risco")
+    cabecalho("", "Riscos e agenda")
+    if X.empty:
+        st.info("Carteira não carregada.")
+        return
+    ind = indicadores(X, PL)
+    mostrar_alertas(alertas(X, PL, ind))
+    st.markdown(f'<div class="h2">Agenda de amortizações e vencimentos · próximos {JANELA} meses</div>', unsafe_allow_html=True)
+    ag = agenda(X, JANELA)
+    if ag.empty:
+        st.markdown('<p class="nota">Nenhum pagamento previsto na janela, pelos dados disponíveis.</p>', unsafe_allow_html=True)
+    else:
+        linhas = []
+        for _, r in ag.iterrows():
+            ev = f'<span class="bdg red">Em atraso</span> {H(r["Evento"])}' if r["Atrasado"] else H(r["Evento"])
+            linhas.append((link(v="cra", id=r["Codigo"], f=F), [data_br(r["Data"]) if r["Fonte"] == "Documento" else mes_br(r["Data"].strftime("%Y-%m")),
+                                                               f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>", ev,
+                                                               pct(r["Pct_Original"]) if not vazio(r["Pct_Original"]) else "—", H(r["Fonte"])]))
+        st.markdown(tabela_html([("Data", False), ("Ativo", False), ("Evento", False), ("% do valor original", True), ("Fonte da data", False)], linhas),
+                    unsafe_allow_html=True)
+    st.markdown('<div class="src">Com documentos: datas e percentuais do anexo de pagamentos. Sem documentos: só o mês de vencimento informado pelo fundo.</div>',
+                unsafe_allow_html=True)
+
+    st.markdown('<div class="h2">Concentração</div>', unsafe_allow_html=True)
+    g1, g2 = st.columns(2, gap="large")
+    with g1:
+        barras_h(ind["dev"].head(10) / PL * 100, "Exposição por devedor", f"% do PL; limite de {pct(LIM_DEV, 0)}", lambda v: f"{num_br(v, 1)}%", ORANGE,
+                 limite=LIM_DEV * 100)
+    with g2:
+        lt = ind["cra"][ind["cra"]["LTV"].notna()].set_index("Ativo")["LTV"] * 100
+        if len(lt):
+            barras_h(lt, "LTV informado", f"%; linha vermelha = {pct(LIM_LTV, 0)}", lambda v: f"{num_br(v, 0)}%", BLUE, limite=LIM_LTV * 100)
+            st.markdown(f'<div class="src">{len(lt)} de {len(ind["cra"])} CRAs informam LTV.</div>', unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Originação (gestor de originação)
+# ---------------------------------------------------------------------------
+def tela_originacao():
+    para_quem("gestor de originação")
+    cabecalho("", "Originação", "Preço de referência, espaço por devedor e onde a carteira já atua.")
+    if X.empty:
+        st.info("Carteira não carregada.")
+        return
+    ind = indicadores(X, PL)
+    cra = ind["cra"]
+    novo = PL * LIM_DEV if PL else None
+    kpis([("Ticket máximo para devedor novo", brl(novo), f"{pct(LIM_DEV, 0)} do PL"),
+          ("Caixa disponível", brl(ind["caixa"]), pct(ind["caixa"] / PL) + " do PL" if PL else ""),
+          ("Devedores na carteira", str(len(ind["dev"])), "CRAs com devedor identificado"),
+          ("Setores", str(cra["Setor"].nunique()), "com CRA na carteira")])
+
+    st.markdown('<div class="h2">Preço de referência por setor</div>', unsafe_allow_html=True)
+    st.markdown('<p class="nota">Taxas praticadas hoje na carteira, por setor e indexador. Base para precificar novas operações.</p>', unsafe_allow_html=True)
+    b = _base(X[X["Tipo_Ativo"] == "CRA"])
+    linhas = []
+    for (s, i), g in b.groupby(["Setor_G", "Grupo_Idx"]):
+        linhas.append((None, [f"<b>{H(s)}</b>", H(i), str(len(g)), taxa_txt(g["Taxa_aa"].min(), g["Indexador"].iloc[0]),
+                              taxa_txt((g["Taxa_aa"] * g["Valor_RS"]).sum() / g["Valor_RS"].sum(), g["Indexador"].iloc[0]),
+                              taxa_txt(g["Taxa_aa"].max(), g["Indexador"].iloc[0]), mil(g["Valor_RS"].sum())]))
+    st.markdown(tabela_html([("Setor", False), ("Indexador", False), ("CRAs", True), ("Mínima", False), ("Média ponderada", False), ("Máxima", False),
+                             ("Volume (R$ mil)", True)], linhas), unsafe_allow_html=True)
+
+    st.markdown(f'<div class="h2">Espaço por devedor · limite de {pct(LIM_DEV, 0)} do PL</div>', unsafe_allow_html=True)
+    linhas = []
+    for d, v in ind["dev"].items():
+        espaco = PL * LIM_DEV - v
+        estado = '<span class="bdg red">Acima do limite</span>' if espaco < 0 else (f"<b>{brl(espaco)}</b>")
+        if any("vencido" in norm(situacao(c)) for c in X.loc[X["Devedor_Final"] == d, "Codigo"]):
+            estado += ' <span class="bdg red">Evento de crédito</span>'
+        linhas.append((link(v="devedor", d=d, f=F), [f"<b>{H(d)}</b><span class='sub'>{H(grupo_de(d) or '')}</span>", mil(v), pct(v / PL), estado]))
+    st.markdown(tabela_html([("Devedor", False), ("Exposição (R$ mil)", True), ("% do PL", True), ("Espaço até o limite", False)], linhas), unsafe_allow_html=True)
+
+    loc = IMV[IMV["Codigo_IF"].isin(X["Codigo"])] if len(IMV) else pd.DataFrame()
+    st.markdown('<div class="h2">Onde a carteira atua</div>', unsafe_allow_html=True)
+    if len(loc):
+        m = loc.groupby(["Municipio_Comarca", "UF"]).size().reset_index(name="n").sort_values("n", ascending=False)
+        st.markdown(tabela_html([("Município", False), ("UF", False), ("Matrículas em garantia ou lavoura", True)],
+                                [(None, [f"<b>{H(r['Municipio_Comarca'])}</b>", H(r["UF"]), str(r["n"])]) for _, r in m.iterrows()]), unsafe_allow_html=True)
+        st.markdown(f'<div class="src">Só CRAs com documentos carregados ({len(loc["Codigo_IF"].unique())} de {len(cra)}). '
+                    'Esta é a base para as camadas de clima e crédito rural por região.</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<p class="nota">Aparece quando houver CRAs com imóveis carregados.</p>', unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Estruturação (gestor de estruturação)
+# ---------------------------------------------------------------------------
+def tela_estruturacao():
+    para_quem("gestor de estruturação")
+    cabecalho("", "Estruturação", "Documentação, garantias e custo das estruturas dos CRAs da carteira.")
+    if X.empty:
+        st.info("Carteira não carregada.")
+        return
+    cra = X[X["Tipo_Ativo"] == "CRA"]
+    doc = cra[cra["Codigo"].isin(CRA_IDX.index)]
+    kpis([("CRAs com documentos", f"{len(doc)} de {len(cra)}", pct(doc["Valor_RS"].sum() / cra["Valor_RS"].sum()) + " do volume em CRA" if len(cra) else ""),
+          ("Com garantia real", str(GAR[GAR["Codigo_IF"].isin(doc["Codigo"]) & GAR["Tipo_Garantia"].astype(str).str.contains("fiduciária|Penhor", case=False)]["Codigo_IF"].nunique()) if len(GAR) else "—",
+           "alienação fiduciária ou penhor"),
+          ("Securitizadoras", str(CRA["Securitizadora"].nunique()) if len(CRA) else "—", "nas emissões carregadas")])
+    st.markdown('<div class="h2">Estrutura de cada CRA</div>', unsafe_allow_html=True)
+    linhas = []
+    for _, a in cra.sort_values("Valor_RS", ascending=False).iterrows():
+        if a["Codigo"] in CRA_IDX.index:
+            c = CRA_IDX.loc[a["Codigo"]]
+            gar = GAR.loc[GAR["Codigo_IF"] == a["Codigo"], "Tipo_Garantia"].tolist() if len(GAR) else []
+            d = DSP[DSP["Codigo_IF"] == a["Codigo"]] if len(DSP) else pd.DataFrame()
+            custo = d.loc[d["Tipo"] == "Anual", "Valor_RS"].sum() / c["Valor_Total_RS"] if len(d) and not vazio(c["Valor_Total_RS"]) else None
+            n_im = int((IMV["Codigo_IF"] == a["Codigo"]).sum()) if len(IMV) else 0
+            linhas.append((link(v="cra", id=a["Codigo"], f=F), [f"<b>{H(a['Ativo'])}</b><span class='sub'>{H(a['Codigo'])}</span>",
+                                                               '<span class="bdg blue">Completo</span>', H(c["Securitizadora"]), H(c.get("Tipo_Lastro")),
+                                                               H(", ".join(gar)) or "—", str(n_im) if n_im else "—", pct(custo, 2) if custo else "—",
+                                                               H(c.get("Agente_Fiduciario"))]))
+        else:
+            linhas.append((link(v="cra", id=a["Codigo"], f=F), [f"<b>{H(a['Ativo'])}</b><span class='sub'>{H(a['Codigo'])}</span>",
+                                                               '<span class="bdg gray">Pendente</span>', "—", "—", "—", "—", "—", "—"]))
+    st.markdown(tabela_html([("CRA", False), ("Documentos", False), ("Securitizadora", False), ("Lastro", False), ("Garantias", False), ("Imóveis", True),
+                             ("Custo anual", True), ("Agente fiduciário", False)], linhas), unsafe_allow_html=True)
+    st.markdown('<div class="src">Custo anual: despesas recorrentes da estrutura sobre o valor da emissão. Pendente: termo de securitização ainda não carregado na planilha.</div>',
+                unsafe_allow_html=True)
+    pend = cra[~cra["Codigo"].isin(CRA_IDX.index)].sort_values("Valor_RS", ascending=False)
+    if len(pend):
+        st.markdown('<div class="h2">Próximos documentos a carregar</div>', unsafe_allow_html=True)
+        st.markdown('<p class="nota">Ordenados pelo peso no PL: carregar estes primeiro cobre a maior parte do risco.</p>', unsafe_allow_html=True)
+        acum = 0
+        linhas = []
+        for _, a in pend.head(8).iterrows():
+            acum += a["Valor_RS"]
+            linhas.append((None, [f"<b>{H(a['Ativo'])}</b><span class='sub'>{H(a['Codigo'])}</span>", pct(a["Pct_PL"]), pct(acum / PL)]))
+        st.markdown(tabela_html([("CRA", False), ("% do PL", True), ("Cobertura acumulada", True)], linhas), unsafe_allow_html=True)
+
+
 # ---------------------------------------------------------------------------
 # Busca
 # ---------------------------------------------------------------------------
 if busca and len(busca.strip()) >= 2:
     q = norm(busca)
-    trilha(("Busca", None))
+    trilha(("Painel", link(v="resumo", f=F)), ("Busca", None))
     cabecalho("", f"Resultados para “{busca.strip()}”")
-    linhas = []
-    for f, r in FUN_ULT.iterrows():
-        if q in norm(f) or q in norm(r.get("Nome_Fundo")) or q in norm(r.get("Gestora")):
-            linhas.append((link(v="fundo", f=f), ['<span class="bdg gray">Fundo</span>', f"<b>{H(f)}</b><span class='sub'>{H(r.get('Nome_Fundo'))}</span>"]))
-    vistos = set()
+    linhas, vistos = [], set()
     for _, r in CART.iterrows():
-        if (q in norm(r["Codigo"]) or q in norm(r["Ativo"])) and r["Codigo"] not in vistos:
+        if (q in norm(r["Codigo"]) or q in norm(r["Ativo"])) and r["Codigo"] not in vistos and r["Tipo_Ativo"] != "Caixa":
             vistos.add(r["Codigo"])
-            linhas.append((link(v="cra", id=r["Codigo"]), ['<span class="bdg gray">Ativo</span>', f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>"]))
+            linhas.append((link(v="cra", id=r["Codigo"], f=F), ['<span class="bdg gray">Ativo</span>', f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])} · {H(r['Fundo'])}</span>"]))
     devs = set(CART["Devedor_Final"].dropna()) | set(CRA["Devedor"].dropna() if len(CRA) else [])
     for d in sorted(devs):
         if q in norm(d) or q in norm(grupo_de(d)):
-            linhas.append((link(v="devedor", d=d), ['<span class="bdg gray">Devedor</span>', f"<b>{H(d)}</b><span class='sub'>{H(grupo_de(d) or '')}</span>"]))
-    if linhas:
-        st.markdown(tabela_html([("Tipo", False), ("Resultado", False)], linhas), unsafe_allow_html=True)
-    else:
-        st.markdown('<p class="nota">Nada encontrado.</p>', unsafe_allow_html=True)
+            linhas.append((link(v="devedor", d=d, f=F), ['<span class="bdg gray">Devedor</span>', f"<b>{H(d)}</b><span class='sub'>{H(grupo_de(d) or '')}</span>"]))
+    st.markdown(tabela_html([("Tipo", False), ("Resultado", False)], linhas) if linhas else '<p class="nota">Nada encontrado.</p>', unsafe_allow_html=True)
     st.stop()
-
-
-# ---------------------------------------------------------------------------
-# Camada 0: fundos
-# ---------------------------------------------------------------------------
-def tela_fundos():
-    trilha(("Fundos", None))
-    cabecalho("", "Fundos", "Patrimônio líquido de cada fundo. Clique num fundo para abrir a carteira.")
-    pf = FUN_ULT.reset_index()
-    pf = pf[pf["PL_RS"].notna()].sort_values("PL_RS", ascending=False)
-    if pf.empty:
-        st.info("Nenhum fundo com PL preenchido na aba Fundos.")
-        return
-    tot = pf["PL_RS"].sum()
-    kpis([("PL somado", brl(tot), f"{len(pf)} fundos"), ("Maior fundo", pf.iloc[0]["Fundo"], brl(pf.iloc[0]["PL_RS"])),
-          ("PL mediano", brl(pf["PL_RS"].median()), ""), ("5 maiores fundos", pct(pf["PL_RS"].head(5).sum() / tot, 0), "do PL somado"),
-          ("Gestoras", str(pf["Gestora"].nunique()), "")])
-    a, b, c = st.columns([1.1, 2, 1.6], vertical_alignment="bottom")
-    modo = a.radio("Agrupar", ["Por fundo", "Por gestora"], horizontal=True, label_visibility="collapsed")
-    filtro = norm(b.text_input("Filtrar", placeholder="Filtrar fundo ou gestora", label_visibility="collapsed", key="f_fundos"))
-    if modo == "Por fundo":
-        t = pf if not filtro else pf[pf["Fundo"].map(norm).str.contains(filtro) | pf["Gestora"].map(norm).str.contains(filtro)]
-        c.markdown(f'<div class="src" style="text-align:right">{len(t)} fundos · {brl(t["PL_RS"].sum())}</div>', unsafe_allow_html=True)
-        mx = t["PL_RS"].max()
-        linhas = []
-        for _, r in t.iterrows():
-            n_at = int((CART["Fundo"] == r["Fundo"]).sum())
-            sub = H(r.get("Gestora")) + ("" if r["Fundo"] in FUNDOS_COM_CARTEIRA else " · carteira não carregada")
-            linhas.append((link(v="fundo", f=r["Fundo"]), [
-                f"<b>{H(r['Fundo'])}</b><span class='sub'>{sub}</span>",
-                f"<b>{brl(r['PL_RS'])}</b>", pct(r["PL_RS"] / tot), str(n_at) if n_at else "—"]))
-        st.markdown(tabela_html([("Fundo", False), ("Patrimônio líquido", True), ("% do total", True), ("Ativos", True)], linhas), unsafe_allow_html=True)
-    else:
-        g = pf.groupby("Gestora").agg(Fundos=("Fundo", list), PL=("PL_RS", "sum")).reset_index().sort_values("PL", ascending=False)
-        if filtro:
-            g = g[g["Gestora"].map(norm).str.contains(filtro) | g["Fundos"].map(lambda l: any(filtro in norm(x) for x in l))]
-        c.markdown(f'<div class="src" style="text-align:right">{len(g)} gestoras · {brl(g["PL"].sum())}</div>', unsafe_allow_html=True)
-        mx = g["PL"].max()
-        linhas = []
-        for _, r in g.iterrows():
-            n_at = int(CART["Fundo"].isin(r["Fundos"]).sum())
-            alvo = link(v="fundo", f=r["Fundos"][0]) if len(r["Fundos"]) == 1 else None
-            linhas.append((alvo, [f"<b>{H(r['Gestora'])}</b><span class='sub'>{H(', '.join(r['Fundos']))}</span>", str(len(r["Fundos"])),
-                                  f"<b>{brl(r['PL'])}</b>", pct(r["PL"] / tot),
-                                  str(n_at) if n_at else "—"]))
-        st.markdown(tabela_html([("Gestora", False), ("Fundos", True), ("Patrimônio líquido", True), ("% do total", True), ("Ativos", True)], linhas),
-                    unsafe_allow_html=True)
-    st.markdown('<div class="src">Fonte: relatórios mensais dos fundos (aba Fundos da planilha).</div>', unsafe_allow_html=True)
-    if len(pf) > 1:
-        top = pf.head(15)
-        titulo_fig("Patrimônio líquido por fundo", "R$ milhões")
-        fig = go.Figure(go.Bar(x=top["Fundo"], y=top["PL_RS"] / 1e6, marker_color=NAVY, text=[num_br(v / 1e6, 0) for v in top["PL_RS"]],
-                               textposition="outside", cliponaxis=False))
-        fig.update_yaxes(range=[0, top["PL_RS"].max() / 1e6 * 1.2])
-        mostrar_fig(fig, 340)
-    if len(CART):
-        st.markdown('<div class="h2">Mercado: carteiras carregadas</div>', unsafe_allow_html=True)
-        _i = painel_graficos(CART, "home")
-        painel_rankings(CART, "home", _i)
-
-
-# ---------------------------------------------------------------------------
-# Camada 1: fundo
-# ---------------------------------------------------------------------------
-def tela_fundo(f):
-    if f not in FUN_ULT.index:
-        st.warning("Fundo não encontrado.")
-        return
-    r = FUN_ULT.loc[f]
-    trilha(("Fundos", link(v="fundos")), (f, None))
-    cabecalho(f"{H(r.get('Gestora'))} · " + (mes_br(r.get('Mes_Ref')) if not vazio(r.get('Mes_Ref')) else "mês de referência não informado"), f"{f}", H(r.get("Nome_Fundo")))
-    x = CART[CART["Fundo"] == f].copy()
-    pl = r.get("PL_RS")
-    if x.empty:
-        st.markdown('<div class="aviso">A carteira deste fundo ainda não foi carregada na planilha.</div>', unsafe_allow_html=True)
-        campos([("Patrimônio líquido", brl(pl)), ("Gestora", H(r.get("Gestora"))), ("Administrador", H(r.get("Administrador")))])
-        return
-    cra = x[x["Tipo_Ativo"] == "CRA"]
-    cotas = x[x["Tipo_Ativo"].astype(str).str.startswith("Cota")]
-    cx = x[x["Tipo_Ativo"] == "Caixa"]["Valor_RS"].sum()
-    xc = cra[cra["Indexador"].astype(str).str.upper().str.startswith("CDI") & cra["Taxa_aa"].notna()]
-    tx_cdi = (xc["Taxa_aa"] * xc["Valor_RS"]).sum() / xc["Valor_RS"].sum() if len(xc) else None
-    dur = cra[cra["Duration_anos"].notna()]
-    dur_m = (dur["Duration_anos"] * dur["Valor_RS"]).sum() / dur["Valor_RS"].sum() if len(dur) else None
-    alertas = [c for c in x["Codigo"] if situacao(c) and "vencido" in norm(situacao(c))]
-    kpis([("Patrimônio líquido", brl(pl), f"{num_br(r.get('Cotas_Emitidas'))} cotas"),
-          ("Em CRA", pct(cra["Valor_RS"].sum() / pl) if pl else "—", f"{len(cra)} operações"),
-          ("Em cotas de fundos", pct(cotas["Valor_RS"].sum() / pl) if pl else "—", f"{len(cotas)} posições"),
-          ("Taxa média em CDI+", taxa_txt(tx_cdi, "CDI") if tx_cdi else "—", "CRAs, ponderada pelo valor"),
-          ("Duration média", f"{num_br(dur_m, 1)} anos" if dur_m else "—", "CRAs com duration informada")])
-    if alertas:
-        nomes = ", ".join(f'<a href="{link(v="cra", id=c)}" target="_self">{H(x.loc[x["Codigo"] == c, "Ativo"].iloc[0])}</a>' for c in alertas)
-        st.markdown(f'<div class="alerta"><b>Atenção:</b> {len(alertas)} ativo(s) da carteira constam como vencidos e não repactuados nos documentos da emissão: {nomes}.</div>',
-                    unsafe_allow_html=True)
-
-    st.markdown('<div class="h2">Análise da carteira</div>', unsafe_allow_html=True)
-    _i = painel_graficos(x, f"fundo_{f}", pl=pl)
-    painel_rankings(x, f"fundo_{f}", _i, pl=pl)
-
-    st.markdown('<div class="h2">Carteira</div>', unsafe_allow_html=True)
-    st.markdown('<p class="nota">Clique numa linha para abrir a ficha do ativo.</p>', unsafe_allow_html=True)
-    filtro = st.radio("Mostrar", ["Todos", "CRA", "Cotas de fundos"], horizontal=True, label_visibility="collapsed", key="f_tipo")
-    y = x if filtro == "Todos" else (cra if filtro == "CRA" else cotas)
-    linhas = []
-    for _, a in y.sort_values("Valor_RS", ascending=False).iterrows():
-        if a["Tipo_Ativo"] == "Caixa":
-            linhas.append((None, ["<b>Caixa</b>", "—", "—", "—", mil(a["Valor_RS"]), pct(a["Pct_PL"]), "—", ""]))
-            continue
-        tem_doc = a["Codigo"] in CRA_IDX.index
-        sub = H(a["Codigo"]) + (" · ficha completa" if tem_doc else "")
-        linhas.append((link(v="cra", id=a["Codigo"]), [
-            f"<b>{H(a['Ativo'])}</b><span class='sub'>{sub}</span>", H(a["Tipo_Ativo"]),
-            H(a["Devedor_Final"]) if not vazio(a["Devedor_Final"]) else "—", taxa_txt(a["Taxa_aa"], a["Indexador"]),
-            mil(a["Valor_RS"]), pct(a["Pct_PL"]), mes_br(a.get("Vencimento")), bdg_situacao(situacao(a["Codigo"]))]))
-    st.markdown(tabela_html([("Ativo", False), ("Tipo", False), ("Devedor", False), ("Taxa", False), ("Valor (R$ mil)", True),
-                             ("% do PL", True), ("Vencimento", False), ("Situação", False)], linhas), unsafe_allow_html=True)
-    st.markdown(f'<div class="src">Fonte: {H(r.get("Fonte"))}. Taxa e vencimento como informados pelo fundo.</div>', unsafe_allow_html=True)
-
-    outros = [o for o in FUNDOS_COM_CARTEIRA if o != f]
-    st.markdown('<div class="h2">Comparação com outros fundos</div>', unsafe_allow_html=True)
-    if not outros:
-        st.markdown('<p class="nota">A comparação aparece quando houver a carteira de outro fundo na planilha.</p>', unsafe_allow_html=True)
-    else:
-        linhas = []
-        for o in [f] + outros:
-            z = CART[CART["Fundo"] == o]
-            plo = FUN_ULT.loc[o, "PL_RS"] if o in FUN_ULT.index else np.nan
-            zc = z[(z["Tipo_Ativo"] == "CRA") & z["Indexador"].astype(str).str.upper().str.startswith("CDI") & z["Taxa_aa"].notna()]
-            t = (zc["Taxa_aa"] * zc["Valor_RS"]).sum() / zc["Valor_RS"].sum() if len(zc) else None
-            linhas.append((link(v="fundo", f=o), [f"<b>{H(o)}</b>", brl(plo), str(len(z)), pct(z.loc[z["Tipo_Ativo"] == "CRA", "Valor_RS"].sum() / plo) if plo else "—",
-                                                  taxa_txt(t, "CDI") if t else "—"]))
-        st.markdown(tabela_html([("Fundo", False), ("PL", True), ("Ativos", True), ("Em CRA", True), ("Taxa média CDI+", False)], linhas), unsafe_allow_html=True)
-
 
 # ---------------------------------------------------------------------------
 # Camada 2: CRA
@@ -679,7 +833,7 @@ def tela_cra(cod):
         return
     nome = CRA_IDX.loc[cod, "Nome_Ativo"] if tem else pos.iloc[0]["Ativo"]
     fundo0 = pos.iloc[0]["Fundo"] if len(pos) else None
-    trilha(("Fundos", link(v="fundos")), *( [(fundo0, link(v="fundo", f=fundo0))] if fundo0 else [] ), (str(nome), None))
+    trilha(("Painel", link(v="resumo", f=F)), ("Carteira", link(v="carteira", f=F)), (str(nome), None))
     if not tem:
         a = pos.iloc[0]
         cabecalho(f"{H(a['Tipo_Ativo'])} · {H(cod)}", str(nome))
@@ -770,7 +924,7 @@ def tela_cra(cod):
         painel_graficos(CART[CART["Fundo"].isin(pos["Fundo"].unique())], f"cra_{cod}", destaque=cod)
         st.markdown('<div class="h2">Fundos que detêm este ativo</div>', unsafe_allow_html=True)
         st.markdown(tabela_html([("Fundo", False), ("Mês", False), ("Valor (R$ mil)", True), ("% do PL", True), ("Taxa informada", False), ("Vencimento informado", False)],
-                                [(link(v="fundo", f=r["Fundo"]), [f"<b>{H(r['Fundo'])}</b>", mes_br(r.get("Mes_Ref")), mil(r["Valor_RS"]), pct(r["Pct_PL"]),
+                                [(link(v="carteira", f=r["Fundo"]), [f"<b>{H(r['Fundo'])}</b>", mes_br(r.get("Mes_Ref")), mil(r["Valor_RS"]), pct(r["Pct_PL"]),
                                                                   taxa_txt(r["Taxa_aa"], r["Indexador"]), mes_br(r.get("Vencimento"))]) for _, r in pos.iterrows()]),
                     unsafe_allow_html=True)
 
@@ -785,7 +939,7 @@ def tela_devedor(dev):
     if ops.empty and not cods_cra:
         st.warning("Devedor não encontrado.")
         return
-    trilha(("Fundos", link(v="fundos")), ("Devedores", link(v="devedores")), (dev, None))
+    trilha(("Painel", link(v="resumo", f=F)), ("Originação", link(v="originacao", f=F)), (dev, None))
     doc = CRA.loc[CRA["Devedor"] == dev, "CNPJ_CPF_Devedor"].dropna().iloc[0] if cods_cra and CRA.loc[CRA["Devedor"] == dev, "CNPJ_CPF_Devedor"].notna().any() else None
     cabecalho("Devedor" + (f" · {mascara(doc)}" if doc else ""), dev,
               (f"{H(grupo)} (agrupamento a confirmar)" if grupo else ""))
@@ -826,48 +980,14 @@ def tela_devedor(dev):
                     + ". Base para as camadas de clima e crédito rural da região.</p>", unsafe_allow_html=True)
 
 
-# ---------------------------------------------------------------------------
-# Listas de ativos e devedores
-# ---------------------------------------------------------------------------
-def tela_ativos():
-    trilha(("Ativos", None))
-    cabecalho("", "Ativos", "Todos os ativos das carteiras carregadas. Clique num ativo para abrir a ficha.")
-    _i = painel_graficos(CART, "ativos")
-    painel_rankings(CART, "ativos", _i)
-    st.markdown('<div class="h2">Lista de ativos</div>', unsafe_allow_html=True)
-    g = CART[CART["Tipo_Ativo"] != "Caixa"].groupby("Codigo").agg(Ativo=("Ativo", "first"), Tipo=("Tipo_Ativo", "first"), Devedor=("Devedor_Final", "first"),
-                                                                Indexador=("Indexador", "first"), Taxa=("Taxa_aa", "mean"), Valor=("Valor_RS", "sum"),
-                                                                Fundos=("Fundo", lambda s: ", ".join(sorted(set(s))))).reset_index().sort_values("Valor", ascending=False)
-    st.markdown(tabela_html([("Ativo", False), ("Tipo", False), ("Devedor", False), ("Taxa", False), ("Valor (R$ mil)", True), ("Fundos", False), ("Situação", False)],
-                            [(link(v="cra", id=r["Codigo"]), [f"<b>{H(r['Ativo'])}</b><span class='sub'>{H(r['Codigo'])}</span>", H(r["Tipo"]),
-                                                              H(r["Devedor"]) if not vazio(r["Devedor"]) else "—", taxa_txt(r["Taxa"], r["Indexador"]),
-                                                              mil(r["Valor"]), H(r["Fundos"]), bdg_situacao(situacao(r["Codigo"]))]) for _, r in g.iterrows()]),
-                unsafe_allow_html=True)
-
-
-def tela_devedores():
-    trilha(("Devedores", None))
-    cabecalho("", "Devedores", "Quem toma crédito nas carteiras carregadas. Clique num devedor para ver as operações.")
-    x = CART[CART["Devedor_Final"].notna() & (CART["Tipo_Ativo"] != "Caixa")]
-    g = x.groupby("Devedor_Final").agg(Ops=("Codigo", "nunique"), Valor=("Valor_RS", "sum"), Fundos=("Fundo", "nunique")).reset_index().sort_values("Valor", ascending=False)
-    st.markdown(tabela_html([("Devedor", False), ("Operações", True), ("Fundos", True), ("Posição (R$ mil)", True)],
-                            [(link(v="devedor", d=r["Devedor_Final"]), [f"<b>{H(r['Devedor_Final'])}</b><span class='sub'>{H(grupo_de(r['Devedor_Final']) or '')}</span>",
-                                                                        str(r["Ops"]), str(r["Fundos"]), mil(r["Valor"])]) for _, r in g.iterrows()]), unsafe_allow_html=True)
-    st.markdown('<div class="src">Cotas de fundos não aparecem aqui porque não têm um devedor único.</div>', unsafe_allow_html=True)
-
 
 # ---------------------------------------------------------------------------
 # Roteamento
 # ---------------------------------------------------------------------------
-if V == "fundo":
-    tela_fundo(Q.get("f", ""))
-elif V == "cra":
+TELAS = {"resumo": tela_resumo, "carteira": tela_carteira, "riscos": tela_riscos, "originacao": tela_originacao, "estruturacao": tela_estruturacao}
+if V == "cra":
     tela_cra(Q.get("id", ""))
 elif V == "devedor":
     tela_devedor(Q.get("d", ""))
-elif V == "ativos":
-    tela_ativos()
-elif V == "devedores":
-    tela_devedores()
 else:
-    tela_fundos()
+    TELAS.get(V, tela_resumo)()
