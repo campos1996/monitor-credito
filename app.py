@@ -487,4 +487,195 @@ def ler_fundos(conteudo: bytes | None) -> pd.DataFrame:
     pl = bruto[mp["pl"]].map(para_numero)
     f["PL"] = np.where(pl < 1e6, pl * 1e6, pl)
     if "caixa" in mp:
-        cx =
+        cx = bruto[mp["caixa"]].map(para_numero)
+        if cx.notna().any() and cx.dropna().abs().median() < 1:
+            cx = cx * 100
+        f["Caixa"] = cx
+    else:
+        f["Caixa"] = np.nan
+    return f[f["Fundo"].str.len() > 0].drop_duplicates("Fundo").reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False)
+def ler_docs(conteudo: bytes | None) -> dict[str, pd.DataFrame]:
+    fonte_ = io.BytesIO(conteudo) if conteudo else ARQUIVO
+    try:
+        abas = pd.read_excel(fonte_, sheet_name=None)
+    except Exception:
+        abas = {}
+    out = {}
+    for nome in ["CRA", "Fluxo", "Partes", "Garantias", "Imoveis", "Despesas"]:
+        df_aba = abas.get(nome, pd.DataFrame()).dropna(how="all").reset_index(drop=True)
+        for col_txt in ("Codigo_IF", "Matricula", "CPF_CNPJ", "CNPJ_CPF_Devedor"):
+            if col_txt in df_aba.columns:
+                df_aba[col_txt] = df_aba[col_txt].map(limpar_texto)
+        out[nome] = df_aba
+    for c in ["Data_Emissao", "Data_Vencimento"]:
+        if c in out["CRA"].columns:
+            out["CRA"][c] = pd.to_datetime(out["CRA"][c], errors="coerce")
+    if "Data_Pagamento" in out["Fluxo"].columns:
+        out["Fluxo"]["Data_Pagamento"] = pd.to_datetime(out["Fluxo"]["Data_Pagamento"], errors="coerce")
+    for nome, cols in {
+        "Fluxo": ["Pct_Amortizacao"],
+        "Despesas": ["Valor_RS"],
+        "CRA": ["Taxa_aa", "Valor_Total_RS", "Quantidade", "Valor_Unitario_RS", "Sacas_60kg"],
+    }.items():
+        for c in cols:
+            if c in out[nome].columns:
+                out[nome][c] = pd.to_numeric(out[nome][c], errors="coerce")
+    return out
+
+
+def preparar(bruto: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    mp = mapear_colunas(bruto.columns, COLUNAS)
+    faltam = [c for c in ("fundo", "ativo", "valor") if c not in mp]
+    if faltam:
+        raise ValueError("A planilha precisa das colunas Fundo, Ativo e Valor. Não encontrei: " + ", ".join(faltam) + ".")
+    df = pd.DataFrame({
+        "Fundo": bruto[mp["fundo"]].map(limpar_texto),
+        "Ativo": bruto[mp["ativo"]].map(limpar_texto),
+        "Codigo": bruto[mp["codigo"]].map(limpar_texto).replace({"-": ""}) if "codigo" in mp else "",
+        "Valor": bruto[mp["valor"]].map(para_numero),
+    })
+    df["Indexador"] = bruto[mp["indexador"]].map(indexador_de) if "indexador" in mp else "Sem indexador"
+    if "taxa" in mp:
+        t = bruto[mp["taxa"]].map(para_numero)
+        if t.dropna().abs().median() < 1:
+            t = t * 100
+        df["Taxa"] = t
+    else:
+        df["Taxa"] = np.nan
+    df.loc[df["Indexador"] == "Sem indexador", "Taxa"] = np.nan
+    df.loc[(df["Indexador"] == "CDI+") & (df["Taxa"] > 30), "Indexador"] = "%CDI"
+    if "instrumento" in mp:
+        ti = bruto[mp["instrumento"]].map(limpar_texto).replace({
+            "Cota de Fiagro": "Cotas de Fiagro",
+            "Cota de FIDC": "Cotas de FIDC",
+        })
+        df["Instrumento"] = np.where(ti != "", ti, df["Ativo"].map(instrumento_de))
+    else:
+        df["Instrumento"] = df["Ativo"].map(instrumento_de)
+    dv = bruto[mp["devedor"]].map(limpar_texto) if "devedor" in mp else pd.Series("", index=bruto.index)
+    df["Devedor"] = np.where(dv != "", dv, df["Ativo"].map(devedor_de))
+    if "ltv" in mp:
+        ltv = bruto[mp["ltv"]].map(para_numero)
+        df["LTV"] = ltv * (100 if ltv.dropna().median() < 1.5 else 1)
+    else:
+        df["LTV"] = np.nan
+    df["Segmento"] = bruto[mp["segmento"]].map(limpar_texto) if "segmento" in mp else ""
+    df["Vencimento"] = pd.to_datetime(bruto[mp["vencimento"]].map(limpar_texto).str[:10], errors="coerce") if "vencimento" in mp else pd.NaT
+    df["Duration"] = bruto[mp["duration"]].map(para_numero) if "duration" in mp else np.nan
+    df["Rating"] = bruto[mp["rating"]].map(limpar_texto) if "rating" in mp else ""
+    df["Mes"] = bruto[mp["mes"]].map(limpar_texto).str[:7] if "mes" in mp else ""
+    df["Gestora"] = bruto[mp["gestora"]].map(limpar_texto) if "gestora" in mp else ""
+    if "pct_pl" in mp:
+        pp = bruto[mp["pct_pl"]].map(para_numero)
+        if pp.notna().any() and pp.dropna().abs().median() < 0.5:
+            pp = pp * 100
+        df["PctPL"] = pp
+    else:
+        df["PctPL"] = np.nan
+    df = df[(df["Ativo"] != "") & df["Valor"].notna() & (df["Valor"] > 0)]
+    df = df[~df["Ativo"].map(norm).str.startswith(("total", "caixa", "patrimonio", "rendimentos")) & (df["Instrumento"] != "Caixa")]
+    return df.reset_index(drop=True), mp
+
+
+def buscar_cra_doc(cra_df: pd.DataFrame, cod: str) -> pd.Series | None:
+    if cra_df.empty or "Codigo_IF" not in cra_df.columns or vazio(cod):
+        return None
+    hits = cra_df[cra_df["Codigo_IF"] == str(cod).strip()]
+    return hits.iloc[0] if not hits.empty else None
+
+
+def situacao_cra(cra_df: pd.DataFrame, cod: str) -> str:
+    row = buscar_cra_doc(cra_df, cod)
+    if row is not None and not vazio(row.get("Situacao")):
+        return str(row["Situacao"])
+    return ""
+
+
+@st.dialog("Ficha da Operação", width="large")
+def dialog_cra(cod: str, df_base: pd.DataFrame, docs: dict[str, pd.DataFrame]):
+    pos = df_base[df_base["Codigo"] == cod]
+    c = buscar_cra_doc(docs["CRA"], cod)
+    if pos.empty and c is None:
+        st.warning("Ativo não encontrado.")
+        return
+    nome = c["Nome_Ativo"] if (c is not None and not vazio(c.get("Nome_Ativo"))) else pos.iloc[0]["Ativo"]
+    if c is None:
+        a = pos.iloc[0]
+        st.markdown(f'<div class="figt">{nome}</div><div class="figs">{cod} · documentos da emissão ainda não carregados</div>', unsafe_allow_html=True)
+        campos_html([
+            ("Instrumento", a["Instrumento"]),
+            ("Taxa informada", taxa_txt(a["Taxa"], a["Indexador"])),
+            ("Devedor", a["Devedor"] or "—"),
+            ("Setor", a["Segmento"] or "—"),
+            ("Vencimento", data_br(a["Vencimento"])),
+            ("Fundos", ", ".join(sorted(pos["Fundo"].unique()))),
+        ])
+    else:
+        dev = c.get("Devedor", "")
+        st.markdown(
+            f'<div class="sc-id">CRA · {cod} · {c.get("Securitizadora", "—")}</div>'
+            f'<div class="figt">{nome}</div>'
+            f'<div class="figs">Devedor: <b>{dev}</b>'
+            + (f' · {c["Grupo_Economico"]}' if not vazio(c.get("Grupo_Economico")) else "")
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        sit = situacao_cra(docs["CRA"], cod)
+        if "vencido" in norm(sit) and not vazio(c.get("Data_Vencimento")):
+            dias = (pd.Timestamp.today().normalize() - pd.Timestamp(c["Data_Vencimento"])).days
+            st.markdown(
+                f'<div class="alerta"><b>{sit}.</b> Vencimento em {data_br(c["Data_Vencimento"])}, há {dias} dias. Fonte: {c.get("Fonte_Situacao", "—")}.</div>',
+                unsafe_allow_html=True,
+            )
+        prazo_txt = "—"
+        if not vazio(c.get("Data_Vencimento")) and not vazio(c.get("Data_Emissao")):
+            prazo = (pd.Timestamp(c["Data_Vencimento"]) - pd.Timestamp(c["Data_Emissao"])).days / 365.25
+            prazo_txt = f"prazo de {num_br(prazo, 1)} anos"
+        tx_em = c["Taxa_aa"] * 100 if not vazio(c.get("Taxa_aa")) else np.nan
+        kpis_html([
+            ("Valor da emissão", brl(c.get("Valor_Total_RS")), f"{num_br(c.get('Quantidade'))} CRA de {brl(c.get('Valor_Unitario_RS'))}"),
+            ("Remuneração", taxa_txt(tx_em, indexador_de(c.get("Indexador"))), "na emissão"),
+            ("Emissão", data_br(c.get("Data_Emissao")), prazo_txt),
+            ("Vencimento", data_br(c.get("Data_Vencimento")), sit or ""),
+            ("Nos fundos da base", brl(pos["Valor"].sum()), f"{pos['Fundo'].nunique()} fundo(s)"),
+            ("Classe", c.get("Classe") or "—", f"série {c.get('Serie', '—')}"),
+        ])
+        campos_html([
+            ("Securitizadora", c.get("Securitizadora")),
+            ("Emissão", f"{c.get('Numero_Emissao', '—')} emissão, série {c.get('Serie', '—')}"),
+            ("Lastro", c.get("Lastro_Identificacao") or c.get("Tipo_Lastro")),
+            ("Produto", f"{c.get('Produto')}, {num_br(c.get('Sacas_60kg'))} sacas" if not vazio(c.get("Produto")) else "—"),
+            ("Safras", c.get("Safras")),
+            ("Remuneração", c.get("Remuneracao_Texto")),
+            ("Agente fiduciário", c.get("Agente_Fiduciario")),
+            ("Coordenador líder", c.get("Coordenador_Lider")),
+            ("Custodiante", c.get("Custodiante")),
+            ("Escriturador", c.get("Escriturador")),
+            ("Auditor", c.get("Auditor")),
+            ("Fonte", c.get("Fonte")),
+        ])
+        flx = docs["Fluxo"][docs["Fluxo"]["Codigo_IF"] == cod].sort_values("Parcela") if "Codigo_IF" in docs["Fluxo"].columns else pd.DataFrame()
+        if len(flx):
+            saldo, am, sal = 1.0, [], []
+            for p in flx["Pct_Amortizacao"].fillna(0):
+                a_ = saldo * float(p)
+                saldo -= a_
+                am.append(a_ * 100)
+                sal.append(saldo * 100)
+            flx = flx.assign(Amort=am, Saldo=sal)
+            fig = go.Figure()
+            fig.add_bar(x=flx["Data_Pagamento"], y=flx["Amort"], name="Amortização", marker_color=GOLD)
+            fig.add_scatter(x=flx["Data_Pagamento"], y=flx["Saldo"], name="Saldo previsto", mode="lines", line=dict(color=INK, width=2, shape="hv"))
+            fig.update_yaxes(ticksuffix="%", range=[0, 112], title=None)
+            st.plotly_chart(estilo(fig, 280), use_container_width=True)
+        gar = docs["Garantias"][docs["Garantias"]["Codigo_IF"] == cod] if "Codigo_IF" in docs["Garantias"].columns else pd.DataFrame()
+        if len(gar):
+            st.markdown('<div class="figt" style="margin-top:14px">Garantias</div>', unsafe_allow_html=True)
+            tabela(gar[["Tipo_Garantia", "Descricao", "Garantidores"]].rename(columns={"Tipo_Garantia": "Garantia", "Descricao": "Descrição"}))
+        prt = docs["Partes"][docs["Partes"]["Codigo_IF"] == cod] if "Codigo_IF" in docs["Partes"].columns else pd.DataFrame()
+        if len(prt):
+            st.markdown('<div class="figt" style="margin-top:14px">Partes</div>', unsafe_allow_html=True)
+            tabela(pd.DataFrame
