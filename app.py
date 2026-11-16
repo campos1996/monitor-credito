@@ -1,1262 +1,1714 @@
-"""
-Monitor de Crédito
-
-Lê a planilha Monitor_Credito_base_fundos.xlsx do repositório (ou uma planilha enviada pela barra lateral)
-e mostra as carteiras dos fundos: volumes, taxas praticadas, concentração por devedor,
-comparação entre fundos e a carteira completa para exportar.
-
-Colunas obrigatórias: Fundo, Ativo, Valor.
-Colunas usadas quando existirem: Codigo_Ativo, Indexador, Cupom, Segmento, Vencimento, Duration, Rating, Mes.
-"""
-from __future__ import annotations
-
-import io
-import re
-import unicodedata
-
-import numpy as np
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
-import streamlit as st
-
-st.set_page_config(page_title="Monitor de Crédito", page_icon="📊", layout="wide")
-
-ARQUIVO = "Monitor_Credito_base_fundos.xlsx"
-
-
-def _eh_celular() -> bool:
-    try:
-        ua = st.context.headers.get("User-Agent", "") or ""
-    except Exception:
-        ua = ""
-    return any(k in ua for k in ("iPhone", "Android", "Mobile", "iPad"))
-
-
-COMPACTO = _eh_celular()
-
-# Identidade "revista": preto de tinta, um azul de destaque e cinzas suaves sobre branco
-GREEN, MID, GOLD, INK, MUTED, LINE, RED = "#16181B", "#8C939C", "#2F4F9A", "#16181B", "#6A6F76", "#E6E8EB", "#A32020"
-PALETA = ["#16181B", "#2F4F9A", "#9AA0A8", "#C08A2E", "#6F8FD0", "#C9CDD2", "#5A6068", "#1F3570", "#B5B9BF"]
-# Faixa do topo em cor sólida. Azul escuro: "#0F2A4A". Laranja escuro (estilo Reuters): "#C2410C".
-COR_CAPA = "#0F2A4A"
-
-# Cores fixas: a mesma coisa tem sempre a mesma cor, em todos os gráficos
-CORES_INDEXADOR = {"CDI+": "#1F4E8C", "IPCA+": "#C2410C", "%CDI": "#6B8CC2", "Pré": "#7A7F87", "USD": "#8C6D3F", "Sem indexador": "#C9CDD2"}
-CORES_INSTRUMENTO = {"CRA": "#16181B", "CPR-F": "#1F4E8C", "CRI": "#6B8CC2", "Debênture": "#8C939C", "Nota comercial": "#C2410C",
-                     "CDCA": "#5A6068", "Cotas de Fiagro": "#B5B9BF", "Cotas de FIDC": "#D9A47A", "Outros": "#DADDE1"}
-PALETA_FUNDOS = ["#1F4E8C", "#C2410C", "#16181B", "#6B8CC2", "#8C939C", "#D9A47A", "#3F6E5A", "#7D5BA6", "#B5B9BF", "#A63D40"]
-
-st.markdown(
-    f"""
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Monitor de Crédito — TeraAg</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap');
-html, body, .stApp, button, input, select, textarea {{ font-family: 'Schibsted Grotesk', 'Segoe UI', system-ui, sans-serif; }}
-.stApp {{ background: #FFFFFF; }}
-.block-container {{ padding-top: 2.4rem; max-width: 1240px; }}
-.capa {{ background: {COR_CAPA}; color: #FFFFFF; padding: 52px 56px 44px; margin: 0 0 36px; }}
-.kick {{ font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.72); display: flex; gap: 10px; }}
-.kick b {{ color: #FFFFFF; font-weight: 600; }}
-.tg-t {{ font-size: 54px; font-weight: 800; color: #FFFFFF; line-height: 1.04; letter-spacing: -0.03em; margin: 14px 0 16px; max-width: 900px; }}
-.tg-d {{ font-family: 'Newsreader', Georgia, serif; font-size: 22px; line-height: 1.5; color: rgba(255,255,255,0.88); max-width: 760px; margin: 0 0 18px; }}
-.tg-m {{ font-size: 13px; color: rgba(255,255,255,0.68); }}
-div[data-testid="stDownloadButton"] button {{ font-size: 12.5px; padding: 2px 12px; min-height: 30px; }}
-.sc-id {{ font-size: 13px; color: {MUTED}; letter-spacing: 0.02em; }}
-.sc-d {{ font-size: 21px; font-weight: 700; letter-spacing: -0.01em; color: {INK}; margin: 2px 0 2px; }}
-.sc-alias {{ font-family: 'Newsreader', Georgia, serif; font-size: 15px; color: #4A5057; }}
-.sc-meta {{ display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }}
-.bdg {{ display: inline-block; font-size: 12.5px; padding: 3px 10px; border: 1px solid {LINE}; border-radius: 999px; color: {INK}; background: #FFFFFF; }}
-.bdg.hi {{ background: #FBEAEA; border-color: #F1C9C9; color: #8E1B1B; }}
-.bdg.md {{ background: #FFF3D6; border-color: #F0DDA8; color: #7A4F00; }}
-.bdg.lo {{ background: #E5F2EA; border-color: #C5E1CF; color: #1F5A3D; }}
-.sumline {{ font-size: 14px; color: {MUTED}; margin: 6px 0 12px; }}
-.alerta {{ background: #FAFAFB; border: 1px solid {LINE}; border-left: 3px solid {RED}; padding: 12px 16px; margin: -10px 0 22px; font-size: 15px; }}
-.alerta a {{ color: {INK}; }}
-.trilha {{ font-size: 13.5px; color: {MUTED}; margin: 0 0 10px; }}
-.trilha a {{ color: #2F4F9A; text-decoration: none; font-weight: 600; }}
-.campos {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; }}
-.campo {{ padding: 10px 0; border-bottom: 1px solid {LINE}; }}
-.campo .l {{ font-size: 12.5px; color: {MUTED}; }}
-.campo .v {{ font-size: 15.5px; color: {INK}; font-weight: 500; }}
-@media (max-width: 900px) {{ .campos {{ grid-template-columns: 1fr; }} }}
-.kpis {{ display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border-top: 1px solid {INK}; border-bottom: 1px solid {LINE}; margin: 4px 0 30px; }}
-.kpi {{ padding: 16px 16px 16px 0; min-width: 0; }}
-.kpi .l {{ font-size: 12.5px; color: {MUTED}; }}
-.kpi .v {{ font-size: 24px; font-weight: 700; color: {INK}; font-variant-numeric: tabular-nums; line-height: 1.3; letter-spacing: -0.01em; white-space: nowrap; }}
-.kpi .n {{ font-size: 12px; color: {MUTED}; }}
-.kpi .v.alert {{ color: {RED}; }}
-@media (max-width: 1000px) {{ .kpis {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-.lead {{ font-family: 'Newsreader', Georgia, serif; font-size: 20px; line-height: 1.7; color: #2C3036; max-width: 760px; margin: 0 0 28px; }}
-.fig {{ font-size: 12px; font-weight: 600; color: {MUTED}; margin-top: 22px; }}
-.figt {{ font-size: 19px; font-weight: 700; color: {INK}; letter-spacing: -0.01em; }}
-.figs {{ font-family: 'Newsreader', Georgia, serif; font-size: 16px; color: #4A5057; margin-bottom: 4px; }}
-.src {{ font-size: 11.5px; color: {MUTED}; margin: -4px 0 18px; }}
-.note {{ font-family: 'Newsreader', Georgia, serif; font-size: 17px; color: #3A3E44; line-height: 1.6; max-width: 760px; }}
-.h2 {{ font-size: 26px; font-weight: 700; color: {INK}; letter-spacing: -0.015em; margin: 40px 0 10px; padding-top: 28px; border-top: 1px solid {LINE}; }}
-div[data-testid="stTabs"] button p {{ font-size: 15px; font-weight: 500; }}
-div[data-testid="stDataFrame"] {{ border-top: 1px solid {INK}; }}
-@media (max-width: 640px) {{
-  .block-container {{ padding: 2.6rem 0.9rem 2rem; }}
-  .capa {{ padding: 28px 22px 24px; margin-bottom: 24px; }}
-  .kick {{ font-size: 12.5px; }}
-  .tg-t {{ font-size: 30px; }}
-  .tg-d {{ font-size: 17px; }}
-  .kpi {{ padding: 10px 8px 10px 0; }}
-  .kpi .v {{ font-size: 18px; white-space: normal; }}
-  .kpi .l, .kpi .n {{ font-size: 11px; }}
-  .lead {{ font-size: 16px; line-height: 1.6; }}
-  .figt {{ font-size: 16px; }}
-  .figs, .note {{ font-size: 14.5px; }}
-  .h2 {{ font-size: 20px; margin-top: 26px; padding-top: 18px; }}
-  div[data-testid="stTabs"] button p {{ font-size: 13.5px; }}
-}}
+  :root {
+    --bg: #ffffff;
+    --surface: #f7f8fa;
+    --surface-2: #eff2f5;
+    --ink: #16181b;
+    --muted: #6a6f76;
+    --line: #e6e8eb;
+    --line-strong: #16181b;
+    --capa: #0f2a4a;
+    --accent-blue: #1f4e8c;
+    --accent-orange: #c2410c;
+    --red: #a32020;
+    --red-bg: #fbeaea;
+    --red-border: #f1c9c9;
+    --amber-bg: #fff3d6;
+    --amber-border: #f0dda8;
+    --amber-ink: #7a4f00;
+    --green-bg: #e5f2ea;
+    --green-border: #c5e1cf;
+    --green-ink: #1f5a3d;
+    --font-sans: 'Schibsted Grotesk', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --font-serif: 'Newsreader', Georgia, serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 28px 24px 64px;
+  }
+
+  /* Capa institucional */
+  .capa {
+    background: var(--capa);
+    color: #ffffff;
+    padding: 40px 44px 36px;
+    margin-bottom: 24px;
+  }
+  .capa-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+  .kick {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: rgba(255, 255, 255, 0.75);
+  }
+  .kick b { color: #ffffff; }
+  .capa h1 {
+    font-size: 42px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.06;
+    margin: 10px 0 12px;
+  }
+  .capa p.sub {
+    font-family: var(--font-serif);
+    font-size: 20px;
+    line-height: 1.45;
+    color: rgba(255, 255, 255, 0.9);
+    margin: 0 0 16px;
+    max-width: 760px;
+  }
+  .capa .meta {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.72);
+  }
+  .capa-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: #ffffff;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .btn:hover { background: var(--surface); border-color: #c7ccd2; }
+  .btn.primary {
+    background: var(--accent-blue);
+    border-color: var(--accent-blue);
+    color: #ffffff;
+  }
+  .btn.primary:hover { background: #183e71; }
+  .btn.capa-btn {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+  }
+  .btn.capa-btn:hover { background: rgba(255, 255, 255, 0.2); }
+
+  /* Alerta de evento de crédito */
+  .alerta {
+    background: #fafafb;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--red);
+    padding: 12px 16px;
+    margin-bottom: 20px;
+    font-size: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .alerta a { color: var(--ink); font-weight: 600; text-decoration: underline; cursor: pointer; }
+
+  /* Barra de filtros */
+  .filter-bar {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 24px;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+    align-items: end;
+  }
+  @media (max-width: 980px) {
+    .filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .filter-bar { grid-template-columns: 1fr; }
+    .capa { padding: 24px 20px; }
+    .capa h1 { font-size: 30px; }
+  }
+  .field label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 5px;
+  }
+  .field input, .field select {
+    width: 100%;
+    border: 1px solid var(--line);
+    background: #ffffff;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    padding: 7px 10px;
+    border-radius: 6px;
+  }
+  .multi-box {
+    border: 1px solid var(--line);
+    background: #ffffff;
+    border-radius: 6px;
+    padding: 6px 8px;
+    max-height: 92px;
+    overflow-y: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .multi-box label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink);
+    margin: 0;
+    cursor: pointer;
+  }
+
+  /* KPIs */
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-top: 1px solid var(--line-strong);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 20px;
+  }
+  @media (max-width: 1024px) {
+    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width: 580px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    padding: 14px 14px 14px 0;
+    min-width: 0;
+  }
+  .kpi + .kpi { padding-left: 14px; border-left: 1px solid var(--line); }
+  @media (max-width: 1024px) {
+    .kpi:nth-child(3n+1) { padding-left: 0; border-left: 0; }
+  }
+  .kpi .l { font-size: 12px; color: var(--muted); }
+  .kpi .v {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    margin: 2px 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kpi .v.alert { color: var(--red); }
+  .kpi .n { font-size: 11.5px; color: var(--muted); }
+
+  .lead {
+    font-family: var(--font-serif);
+    font-size: 19px;
+    line-height: 1.65;
+    color: #2c3036;
+    max-width: 820px;
+    margin: 0 0 24px;
+  }
+
+  /* Abas */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 24px;
+    overflow-x: auto;
+  }
+  .tab {
+    appearance: none;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    padding: 10px 16px;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab:hover { color: var(--ink); }
+  .tab.active {
+    color: var(--ink);
+    border-bottom-color: var(--accent-blue);
+  }
+  .tab .cnt {
+    font-size: 11px;
+    background: var(--surface-2);
+    color: var(--muted);
+    padding: 1px 6px;
+    border-radius: 999px;
+    margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Seções e gráficos */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+    margin-bottom: 28px;
+  }
+  @media (max-width: 900px) {
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 18px 20px;
+    background: #ffffff;
+  }
+  .fig-num { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .fig-title { font-size: 18px; font-weight: 700; color: var(--ink); margin: 2px 0 4px; }
+  .fig-sub { font-family: var(--font-serif); font-size: 15px; color: #4a5057; margin: 0 0 12px; }
+  .fig-src { font-size: 11.5px; color: var(--muted); margin-top: 10px; }
+
+  .h2 {
+    font-size: 23px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.015em;
+    margin: 32px 0 8px;
+    padding-top: 22px;
+    border-top: 1px solid var(--line);
+  }
+  .note {
+    font-family: var(--font-serif);
+    font-size: 16.5px;
+    color: #3a3e44;
+    line-height: 1.55;
+    max-width: 820px;
+    margin: 0 0 14px;
+  }
+
+  /* Tabelas */
+  .tbl-wrap {
+    border-top: 1px solid var(--line-strong);
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    background: #ffffff;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  th {
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--muted);
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  th:hover { color: var(--ink); }
+  th.num, td.num { text-align: right; }
+  td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover { background: var(--surface); }
+
+  .bdg {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--ink);
+    background: #ffffff;
+    white-space: nowrap;
+  }
+  .bdg.hi { background: var(--red-bg); border-color: var(--red-border); color: var(--red); }
+  .bdg.md { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-ink); }
+  .bdg.lo { background: var(--green-bg); border-color: var(--green-border); color: var(--green-ink); }
+  .link-inline { color: var(--accent-blue); font-weight: 600; text-decoration: none; cursor: pointer; }
+  .link-inline:hover { text-decoration: underline; }
+
+  /* Cards de pesquisa */
+  .op-card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+  .op-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .op-title { font-size: 18px; font-weight: 700; margin: 2px 0; }
+  .op-sub { font-size: 12.5px; color: var(--muted); }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+  /* Drawer / Modal de ficha detalhada */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(12, 18, 26, 0.55);
+    z-index: 900;
+    display: none;
+    justify-content: flex-end;
+  }
+  .modal-backdrop.open { display: flex; }
+  .drawer {
+    width: min(760px, 100vw);
+    height: 100vh;
+    background: #ffffff;
+    overflow-y: auto;
+    padding: 28px 32px 48px;
+    box-shadow: -8px 0 32px rgba(0,0,0,0.18);
+  }
+  .drawer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 18px;
+  }
+  .campos {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 24px;
+    margin-bottom: 18px;
+  }
+  @media (max-width: 600px) { .campos { grid-template-columns: 1fr; } }
+  .campo { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .campo .l { font-size: 11.5px; color: var(--muted); }
+  .campo .v { font-size: 14px; font-weight: 600; color: var(--ink); }
+
+  /* Modal de importação */
+  .center-modal {
+    margin: auto;
+    width: min(680px, 94vw);
+    background: #ffffff;
+    border-radius: 10px;
+    padding: 24px 28px;
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+  textarea.json-in {
+    width: 100%;
+    height: 180px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px;
+    margin: 8px 0 12px;
+  }
 </style>
-""",
-    unsafe_allow_html=True,
-)
+</head>
+<body>
+<div class="shell">
+  <header class="capa">
+    <div class="capa-top">
+      <div>
+        <div class="kick"><b>Crédito privado agro</b> · TeraAg</div>
+        <h1>Monitor de Crédito</h1>
+        <p class="sub">Taxas, volumes, concentração por devedor e lastro de emissões em Fiagros e FIDCs — em um só lugar.</p>
+        <div class="meta" id="capa-meta">Carregando base...</div>
+      </div>
+      <div class="capa-actions">
+        <button class="btn capa-btn" id="btn-abrir-import">Carregar JSON / Planilha</button>
+        <button class="btn primary" id="btn-export-csv">Exportar CSV (pt-BR)</button>
+      </div>
+    </div>
+  </header>
 
+  <div id="alerta-credito" class="alerta" style="display:none;"></div>
 
-# ---------------------------------------------------------------------------
-# Utilidades
-# ---------------------------------------------------------------------------
-def norm(s) -> str:
-    s = unicodedata.normalize("NFD", "" if s is None else str(s))
-    s = "".join(c for c in s if unicodedata.category(c) != "Mn")
-    return re.sub(r"[^a-z0-9]", "", s.lower())
+  <section class="filter-bar" aria-label="Filtros da carteira">
+    <div class="field">
+      <label>Fundos</label>
+      <div class="multi-box" id="f-fundos"></div>
+    </div>
+    <div class="field">
+      <label>Indexador</label>
+      <div class="multi-box" id="f-idxs"></div>
+    </div>
+    <div class="field">
+      <label>Instrumento</label>
+      <div class="multi-box" id="f-insts"></div>
+    </div>
+    <div class="field">
+      <label for="f-seg">Segmento</label>
+      <select id="f-seg"><option value="">Todos os segmentos</option></select>
+    </div>
+    <div class="field">
+      <label for="f-busca">Buscar ativo, devedor ou código</label>
+      <input id="f-busca" type="search" placeholder="Ex.: Cooxupé, CRA0220079D..." />
+    </div>
+  </section>
 
+  <section class="kpis" id="kpis"></section>
+  <p class="lead" id="lead"></p>
 
-def num_br(v, dec=0) -> str:
-    try:
-        if v is None or pd.isna(v):
-            return "—"
-    except (TypeError, ValueError):
-        return "—"
-    return f"{float(v):,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="visao">Visão geral</button>
+    <button class="tab" data-tab="taxas">Taxas</button>
+    <button class="tab" data-tab="concentracao">Concentração</button>
+    <button class="tab" data-tab="fundos">Fundos</button>
+    <button class="tab" data-tab="pesquisa">Pesquisa</button>
+    <button class="tab" data-tab="carteira">Carteira <span class="cnt" id="cnt-carteira">0</span></button>
+  </nav>
 
+  <main id="tab-visao">
+    <div class="grid-2">
+      <div class="card">
+        <div class="fig-num">Figura 1</div>
+        <div class="fig-title" id="fig1-title">Volume por fundo</div>
+        <div class="fig-sub">Volume em carteira (R$ milhões) e participação no total filtrado</div>
+        <div id="chart-vol-fundo"></div>
+        <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+      </div>
+      <div class="card">
+        <div class="fig-num">Figura 2</div>
+        <div class="fig-title" id="fig2-title">Composição por instrumento</div>
+        <div class="fig-sub">Participação percentual por instrumento dentro de cada fundo</div>
+        <div id="chart-comp-inst"></div>
+        <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+      </div>
+    </div>
 
-def brl(v) -> str:
-    if v is None or pd.isna(v):
-        return "—"
-    # textos e indicadores: escala automática (tabelas usam R$ mil)
-    a = abs(v)
-    if a >= 1e9:
-        return f"R$ {num_br(v / 1e9, 2)} bi"
-    if a >= 1e6:
-        return f"R$ {num_br(v / 1e6, 1)} mi"
-    if a >= 1e3:
-        return f"R$ {num_br(v / 1e3, 0)} mil"
-    return f"R$ {num_br(v, 0)}"
+    <h2 class="h2">Principais operações</h2>
+    <p class="note">Cada operação reúne o mesmo ativo em todos os fundos filtrados (pelo código IF; sem código, pelo nome normalizado). Volume é a soma das posições; taxa é a média ponderada pelo volume.</p>
 
+    <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
+      <label style="font-size:12.5px; font-weight:600; color:var(--muted);">Indexador dos rankings de taxa:</label>
+      <div id="idx-rank-pills" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+      <label style="font-size:12.5px; font-weight:600; color:var(--muted); margin-left:auto;">Top:</label>
+      <select id="top-n" style="border:1px solid var(--line); border-radius:6px; padding:5px 8px; font-size:13px;">
+        <option value="5">5</option>
+        <option value="10" selected>10</option>
+        <option value="15">15</option>
+        <option value="20">20</option>
+      </select>
+    </div>
 
-def taxa_txt(v, idx="CDI+") -> str:
-    if v is None or pd.isna(v):
-        return "—"
-    return {"CDI+": f"CDI + {num_br(v, 2)}%", "IPCA+": f"IPCA + {num_br(v, 2)}%", "%CDI": f"{num_br(v, 1)}% do CDI",
-            "Pré": f"{num_br(v, 2)}% a.a."}.get(idx, f"{num_br(v, 2)}%")
+    <div class="card" style="margin-bottom:20px;">
+      <div class="fig-title">Maiores operações por volume</div>
+      <div class="fig-sub">Clique em uma linha para abrir a ficha detalhada da operação e do termo de securitização</div>
+      <div class="tbl-wrap" id="tbl-top-vol"></div>
+    </div>
 
+    <div class="grid-2">
+      <div class="card">
+        <div class="fig-title" id="lbl-maior-taxa">Maiores taxas</div>
+        <div class="fig-sub">Maior remuneração ponderada por volume</div>
+        <div class="tbl-wrap" id="tbl-maior-taxa"></div>
+      </div>
+      <div class="card">
+        <div class="fig-title" id="lbl-menor-taxa">Menores taxas</div>
+        <div class="fig-sub">Menor remuneração ponderada por volume</div>
+        <div class="tbl-wrap" id="tbl-menor-taxa"></div>
+      </div>
+    </div>
 
-def para_numero(v) -> float:
-    """Aceita 99055355.7, '99.055.355,70', 'R$ 1.234,56', '3,80%'."""
-    if v is None or (isinstance(v, float) and np.isnan(v)):
-        return np.nan
-    if isinstance(v, (int, float, np.number)):
-        return float(v)
-    s = re.sub(r"[^\d,.\-]", "", str(v))
-    if not s:
-        return np.nan
-    if "," in s and "." in s:
-        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
-    elif "," in s:
-        s = s.replace(",", ".")
-    elif s.count(".") > 1:
-        s = s.replace(".", "")
-    try:
-        return float(s)
-    except ValueError:
-        return np.nan
+    <div class="card">
+      <div class="fig-num">Figura 3</div>
+      <div class="fig-title">Volume × Taxa das operações</div>
+      <div class="fig-sub">Tamanho proporcional ao volume em carteira; linha tracejada indica a mediana da taxa</div>
+      <div id="chart-scatter-ops"></div>
+      <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+    </div>
+  </main>
 
+  <main id="tab-taxas" style="display:none;">
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px;" id="taxas-idx-pills"></div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="fig-num">Figura 4</div>
+        <div class="fig-title">Dispersão das taxas por fundo</div>
+        <div class="fig-sub">Cada círculo representa um ativo; barra vertical marca a média ponderada</div>
+        <div id="chart-strip-fundos"></div>
+        <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+      </div>
+      <div class="card">
+        <div class="fig-num">Figura 5</div>
+        <div class="fig-title">Volume por faixa de taxa (0,5 p.p.)</div>
+        <div class="fig-sub">Concentração de saldo financeiro por faixa de remuneração</div>
+        <div id="chart-hist-faixas"></div>
+        <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+      </div>
+    </div>
 
-def indexador_de(txt) -> str:
-    n = norm(txt)
-    if not n or n in ("na", "nan"):
-        return "Sem indexador"
-    if "ipca" in n:
-        return "IPCA+"
-    if "pct" in n or "%" in str(txt) and "cdi" in n:
-        return "%CDI"
-    if "cdi" in n or n == "di":
-        return "CDI+"
-    if "pre" in n:
-        return "Pré"
-    return str(txt).strip()
+    <h2 class="h2">Tabela de dispersão por grupo</h2>
+    <div style="display:flex; gap:8px; margin-bottom:12px;" id="disp-group-pills"></div>
+    <div class="tbl-wrap" id="tbl-dispersao"></div>
+  </main>
 
+  <main id="tab-concentracao" style="display:none;">
+    <div class="grid-2">
+      <div class="card">
+        <div class="fig-num">Figura 6</div>
+        <div class="fig-title">Maiores devedores</div>
+        <div class="fig-sub">Soma de todas as séries e fundos filtrados (R$ milhões)</div>
+        <div id="chart-top-devedores"></div>
+        <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+      </div>
+      <div class="card">
+        <div class="fig-num">Figura 7</div>
+        <div class="fig-title">Curva de concentração acumulada</div>
+        <div class="fig-sub">Participação acumulada do maior para o menor devedor</div>
+        <div id="chart-curva-conc"></div>
+        <div class="fig-src">Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>
+      </div>
+    </div>
 
-PREFIXOS = [("cprf", "CPR-F"), ("cpr", "CPR-F"), ("cra", "CRA"), ("cri", "CRI"), ("debenture", "Debênture"), ("fidc", "Cotas de FIDC"),
-            ("fiagro", "Cotas de Fiagro"), ("cdca", "CDCA"), ("nc", "Nota comercial"), ("notacomercial", "Nota comercial")]
+    <h2 class="h2">Mesmo devedor em fundos diferentes</h2>
+    <p class="note">Diferenças de taxa para o mesmo devedor refletem séries, datas de aquisição, indexadores ou garantias distintas.</p>
+    <div class="tbl-wrap" id="tbl-cruzados"></div>
+  </main>
 
+  <main id="tab-fundos" style="display:none;">
+    <div class="kpis" id="kpis-fundos"></div>
+    <div class="tbl-wrap" id="tbl-fundos" style="margin-bottom:20px;"></div>
+    <div id="detalhe-fundo-box"></div>
+  </main>
 
-def instrumento_de(ativo) -> str:
-    primeira = norm(str(ativo).split(" ")[0])
-    for pre, nome in PREFIXOS:
-        if primeira == pre:
-            return nome
-    return "Outros"
+  <main id="tab-pesquisa" style="display:none;">
+    <p class="note">Busque por código IF ou nome do devedor. Cada cartão reúne o mesmo ativo nos fundos filtrados e destaca a dispersão de taxas em bps.</p>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" id="pesquisa-sugestoes"></div>
+    <div id="pesquisa-resultados"></div>
+  </main>
 
+  <main id="tab-carteira" style="display:none;">
+    <div class="tbl-wrap" id="tbl-carteira-completa"></div>
+  </main>
+</div>
 
-def devedor_de(ativo) -> str:
-    """'CRA Languiru II 2S' -> 'Languiru'; 'FIDC Agroforte - Sênior' -> 'Agroforte'."""
-    d = re.sub(r"^(CRA|CRI|CPR-F|CPRF|CPR|Debênture|Debenture|FIDC|FIAGRO|CDCA|NC)\s+", "", str(ativo).strip(), flags=re.I)
-    d = re.split(r"\s+-\s+", d)[0]
-    d = re.sub(r"(\s+(I{1,3}|IV|V|VI{0,3}|IX|X|\d+[ªa]?\s*S(érie)?|\d+S|S[eê]nior|Mezanino|Sub(ordinada)?))+$", "", d, flags=re.I)
-    return d.strip() or str(ativo)
+<!-- Drawer de Ficha (CRA / Devedor) -->
+<div class="modal-backdrop" id="drawer-backdrop">
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <div>
+        <div class="sc-id" id="drawer-kick">Ficha</div>
+        <div class="fig-title" id="drawer-title" style="font-size:24px;">—</div>
+        <div class="fig-sub" id="drawer-sub">—</div>
+      </div>
+      <button class="btn" id="btn-fechar-drawer">Fechar ✕</button>
+    </div>
+    <div id="drawer-body"></div>
+  </div>
+</div>
 
+<!-- Modal de Carga de Dados JSON -->
+<div class="modal-backdrop" id="import-backdrop">
+  <div class="center-modal" role="dialog" aria-modal="true">
+    <div class="drawer-head" style="margin-bottom:12px;">
+      <div>
+        <div class="fig-title">Carregar dados do Monitor</div>
+        <div class="fig-sub">Cole um JSON no formato { carteira: [...], fundos: [...], docs: { CRA: [...], Fluxo: [...], Partes: [...], Garantias: [...], Imoveis: [...], Despesas: [...] } }</div>
+      </div>
+      <button class="btn" id="btn-fechar-import">Fechar ✕</button>
+    </div>
+    <input type="file" id="file-json" accept=".json" style="margin-bottom:10px;" />
+    <textarea class="json-in" id="json-text" placeholder='{"carteira":[...],"fundos":[...],"docs":{...}}'></textarea>
+    <div style="display:flex; gap:10px; justify-content:flex-end;">
+      <button class="btn" id="btn-restaurar-sample">Restaurar amostra</button>
+      <button class="btn primary" id="btn-aplicar-json">Aplicar dados</button>
+    </div>
+  </div>
+</div>
 
-COLUNAS = {
-    "fundo": ["fundo", "carteira", "veiculo", "ticker"],
-    "ativo": ["ativo", "nomedoativo", "papel", "operacao"],
-    "codigo": ["codigoativo", "codigo", "cetip", "codigob3", "isin"],
-    "valor": ["valor", "valorrs", "posicao", "saldo", "financeiro"],
-    "instrumento": ["tipoativo", "instrumento", "tipo"],
-    "devedor": ["devedor"],
-    "ltv": ["ltv"],
-    "indexador": ["indexador", "index", "remuneracao"],
-    "taxa": ["cupom", "coupon", "taxa", "taxaaa", "spread"],
-    "segmento": ["segmento", "setor"],
-    "vencimento": ["vencimento", "datadevencimento"],
-    "duration": ["duration", "durationanos", "prazo"],
-    "rating": ["rating"],
-    "mes": ["mes", "mesref", "mesreferencia", "data", "database", "referencia"],
-    "gestora": ["gestora", "gestor"],
-    "pct_pl": ["pl", "dopl", "pctpl", "percentualpl", "percentualdopl"],
-}
+<script>
+(function() {
+  // Base amostral estruturada no exato formato de colunas da planilha (Carteira, Fundos, CRA, Fluxo, Partes, Garantias, Imoveis, Despesas)
+  const DEFAULT_DATA = {
+    fundos: [
+      { Fundo: "KNCA11", Nome: "Kinea Crédito Agro", Gestora: "Kinea (Itaú)", Base: "2026-09", PL: 2164500000, Caixa: 14.0 },
+      { Fundo: "VGIA11", Nome: "Valora CRA Fiagro", Gestora: "Valora Gestão de Investimentos", Base: "2026-08", PL: 1020000000, Caixa: 15.96 },
+      { Fundo: "SNAG11", Nome: "Suno Agro", Gestora: "Suno Asset", Base: "2026-09", PL: 892700000, Caixa: 4.5 },
+      { Fundo: "RZAG11", Nome: "Riza Agro", Gestora: "Riza Asset", Base: "2026-09", PL: 662080000, Caixa: 21.09 },
+      { Fundo: "AZQA11", Nome: "AZ Quest Luna Fiagro", Gestora: "AZ Quest", Base: "2026-09", PL: 537910000, Caixa: 8.71 },
+      { Fundo: "VCRA11", Nome: "Vectis Datagro Crédito Agro", Gestora: "Vectis Capital Solutions", Base: "2026-09", PL: 463100000, Caixa: 3.8 }
+    ],
+    carteira: [
+      { Fundo: "KNCA11", Ativo: "CRA Citrosuco Sr", Codigo_Ativo: "5638424SN2", Devedor: "Citrosuco", Instrumento: "Cotas de FIDC", Indexador: "IPCA+", Cupom: 8.00, Segmento: "Citros", Vencimento: "2031-06-15", Duration: 3.1, Rating: "AA", Mes: "2026-09", Valor: 200700000, Pct_PL: 9.3, LTV: 62 },
+      { Fundo: "KNCA11", Ativo: "CPR-F Cooxupé", Codigo_Ativo: "26I06955859", Devedor: "Cooxupé", Instrumento: "CPR-F", Indexador: "CDI+", Cupom: 1.20, Segmento: "Cooperativa", Vencimento: "2031-09-15", Duration: 2.8, Rating: "AA+", Mes: "2026-09", Valor: 110200000, Pct_PL: 5.1, LTV: 55 },
+      { Fundo: "KNCA11", Ativo: "CRA Cocal", Codigo_Ativo: "CRA022007KI", Devedor: "Cocal", Instrumento: "CRA", Indexador: "IPCA+", Cupom: 10.65, Segmento: "Sucroenergético", Vencimento: "2030-08-15", Duration: 2.6, Rating: "AA-", Mes: "2026-09", Valor: 110200000, Pct_PL: 5.1, LTV: 68 },
+      { Fundo: "KNCA11", Ativo: "CRA Grupo Durli", Codigo_Ativo: "CRA02400D4A", Devedor: "Grupo Durli", Instrumento: "CRA", Indexador: "CDI+", Cupom: 2.87, Segmento: "Proteína Animal", Vencimento: "2030-07-15", Duration: 2.5, Rating: "A+", Mes: "2026-09", Valor: 106700000, Pct_PL: 4.9, LTV: 60 },
+      { Fundo: "KNCA11", Ativo: "CRA Cooxupé 2027", Codigo_Ativo: "CRA024007K9", Devedor: "Cooxupé", Instrumento: "CRA", Indexador: "CDI+", Cupom: 1.20, Segmento: "Cooperativa", Vencimento: "2027-07-16", Duration: 1.9, Rating: "AA+", Mes: "2026-09", Valor: 64000000, Pct_PL: 3.0, LTV: 52 },
+      { Fundo: "VGIA11", Ativo: "CRA Fiagril VI", Codigo_Ativo: "CRA02400E76", Devedor: "Fiagril", Instrumento: "CRA", Indexador: "CDI+", Cupom: 3.80, Segmento: "Distribuidora", Vencimento: "2029-10-05", Duration: 1.3, Rating: "A", Mes: "2026-08", Valor: 99055355.7, Pct_PL: 9.71, LTV: 70 },
+      { Fundo: "VGIA11", Ativo: "CRA Fortaleza do Guaporé", Codigo_Ativo: "CRA026005EH", Devedor: "Fortaleza do Guaporé", Instrumento: "CRA", Indexador: "CDI+", Cupom: 3.70, Segmento: "Produtor", Vencimento: "2034-06-28", Duration: 3.5, Rating: "A", Mes: "2026-08", Valor: 70600984.65, Pct_PL: 6.92, LTV: 58 },
+      { Fundo: "VGIA11", Ativo: "CRA Languiru", Codigo_Ativo: "CRA0220040H", Devedor: "Languiru", Instrumento: "CRA", Indexador: "CDI+", Cupom: 6.75, Segmento: "Cooperativa", Vencimento: "2026-05-08", Duration: 0.0, Rating: "D", Mes: "2026-08", Valor: 61742978.66, Pct_PL: 6.05, LTV: 78 },
+      { Fundo: "VGIA11", Ativo: "CPR-F Alexandre Rizzi", Codigo_Ativo: "25F01993316", Devedor: "Alexandre Rizzi", Instrumento: "CPR-F", Indexador: "CDI+", Cupom: 4.00, Segmento: "Produtor", Vencimento: "2031-06-26", Duration: 2.1, Rating: "A-", Mes: "2026-08", Valor: 35146842.98, Pct_PL: 3.45, LTV: 61 },
+      { Fundo: "VGIA11", Ativo: "CRA Irmãos Walker", Codigo_Ativo: "CRA025008NG", Devedor: "Irmãos Walker", Instrumento: "CRA", Indexador: "CDI+", Cupom: 5.00, Segmento: "Produtor", Vencimento: "2031-11-28", Duration: 2.7, Rating: "A-", Mes: "2026-08", Valor: 34614593.48, Pct_PL: 3.39, LTV: 64 },
+      { Fundo: "VGIA11", Ativo: "CRA Cooxupé 2027", Codigo_Ativo: "CRA024007K9", Devedor: "Cooxupé", Instrumento: "CRA", Indexador: "CDI+", Cupom: 0.90, Segmento: "Cooperativa", Vencimento: "2027-07-16", Duration: 1.9, Rating: "AA+", Mes: "2026-08", Valor: 10338919.24, Pct_PL: 1.01, LTV: 52 },
+      { Fundo: "SNAG11", Ativo: "CRA Boa Safra Pulverizado", Codigo_Ativo: "CRA02500BS1", Devedor: "Boa Safra", Instrumento: "CRA", Indexador: "CDI+", Cupom: 3.00, Segmento: "Sementes", Vencimento: "2042-07-15", Duration: 5.82, Rating: "AA-", Mes: "2026-09", Valor: 308249310, Pct_PL: 34.53, LTV: 65 },
+      { Fundo: "SNAG11", Ativo: "CRA BRF 2030", Codigo_Ativo: "CRA020002H1", Devedor: "BRF", Instrumento: "CRA", Indexador: "IPCA+", Cupom: 12.65, Segmento: "Proteína Animal", Vencimento: "2030-07-15", Duration: 2.53, Rating: "AA+", Mes: "2026-09", Valor: 6873790, Pct_PL: 0.77, LTV: 50 },
+      { Fundo: "RZAG11", Ativo: "CRA KPS Agropecuária", Codigo_Ativo: "CRA0210041H", Devedor: "KPS Agropecuária", Instrumento: "CRA", Indexador: "CDI+", Cupom: 4.50, Segmento: "Produtor", Vencimento: "2031-11-15", Duration: 3.4, Rating: "A", Mes: "2026-09", Valor: 89150000, Pct_PL: 13.7, LTV: 63 },
+      { Fundo: "RZAG11", Ativo: "CRA Grupo Uniggel", Codigo_Ativo: "CRA02300N5D", Devedor: "Grupo Uniggel", Instrumento: "CRA", Indexador: "CDI+", Cupom: 4.15, Segmento: "Distribuidora", Vencimento: "2026-03-20", Duration: 0.0, Rating: "D", Mes: "2026-09", Valor: 42750000, Pct_PL: 6.6, LTV: 75 },
+      { Fundo: "AZQA11", Ativo: "CRA Expocaccer", Codigo_Ativo: "CRA025007K9", Devedor: "Expocaccer", Instrumento: "CRA", Indexador: "CDI+", Cupom: 3.00, Segmento: "Cooperativa", Vencimento: "2030-11-22", Duration: 2.5, Rating: "A-", Mes: "2026-09", Valor: 38160000, Pct_PL: 7.09, LTV: 57 },
+      { Fundo: "AZQA11", Ativo: "CRA Cooxupé 2027", Codigo_Ativo: "CRA024007K9", Devedor: "Cooxupé", Instrumento: "CRA", Indexador: "CDI+", Cupom: 0.90, Segmento: "Cooperativa", Vencimento: "2027-07-16", Duration: 1.9, Rating: "AA+", Mes: "2026-09", Valor: 11000000, Pct_PL: 2.05, LTV: 52 },
+      { Fundo: "VCRA11", Ativo: "CRA BB Fuels", Codigo_Ativo: "CRA0220033C", Devedor: "BB Fuels", Instrumento: "CRA", Indexador: "CDI+", Cupom: 6.50, Segmento: "Sucroenergético", Vencimento: "2028-11-10", Duration: 1.9, Rating: "A-", Mes: "2026-09", Valor: 59800000, Pct_PL: 12.91, LTV: 67 },
+      { Fundo: "VCRA11", Ativo: "CRA BRF 2030", Codigo_Ativo: "CRA020002H1", Devedor: "BRF", Instrumento: "CRA", Indexador: "IPCA+", Cupom: 11.64, Segmento: "Proteína Animal", Vencimento: "2030-07-15", Duration: 2.5, Rating: "AA+", Mes: "2026-09", Valor: 9900000, Pct_PL: 2.14, LTV: 50 }
+    ],
+    docs: {
+      CRA: [
+        {
+          Codigo_IF: "CRA0220040H",
+          Nome_Ativo: "CRA Languiru Série Única",
+          Securitizadora: "Opea Securitizadora",
+          Devedor: "Languiru",
+          Grupo_Economico: "Cooperativa Languiru Ltda.",
+          Numero_Emissao: "14",
+          Serie: "1",
+          Classe: "Sênior",
+          Indexador: "CDI+",
+          Taxa_aa: 0.0675,
+          Data_Emissao: "2022-05-10",
+          Data_Vencimento: "2026-05-08",
+          Situacao: "Vencido e não pago — execução de garantias em curso",
+          Fonte_Situacao: "Relatório de Gestão VGIA11 (ago/2026)",
+          Valor_Total_RS: 120000000,
+          Quantidade: 120000,
+          Valor_Unitario_RS: 1000,
+          Tipo_Lastro: "CPR Financeira",
+          Produto: "Soja / Proteína Animal",
+          Sacas_60kg: 450000,
+          Agente_Fiduciario: "Oliveira Trust DTVM",
+          Coordenador_Lider: "BTG Pactual",
+          Custodiante: "Oliveira Trust",
+          Escriturador: "Oliveira Trust",
+          Auditor: "EY"
+        },
+        {
+          Codigo_IF: "CRA024007K9",
+          Nome_Ativo: "CRA Cooxupé 2027",
+          Securitizadora: "Eco Securitizadora",
+          Devedor: "Cooxupé",
+          Grupo_Economico: "Cooperativa Regional de Cafeicultores em Guaxupé",
+          Numero_Emissao: "185",
+          Serie: "1",
+          Classe: "Sênior",
+          Indexador: "CDI+",
+          Taxa_aa: 0.012,
+          Data_Emissao: "2024-07-16",
+          Data_Vencimento: "2027-07-16",
+          Situacao: "Adimplente",
+          Fonte_Situacao: "Termo de Securitização / B3",
+          Valor_Total_RS: 250000000,
+          Quantidade: 250000,
+          Valor_Unitario_RS: 1000,
+          Tipo_Lastro: "CPR Financeira",
+          Produto: "Café Arábica",
+          Sacas_60kg: 800000,
+          Agente_Fiduciario: "Oliveira Trust DTVM",
+          Coordenador_Lider: "XP Investimentos",
+          Custodiante: "Oliveira Trust",
+          Escriturador: "Oliveira Trust",
+          Auditor: "PwC"
+        }
+      ],
+      Fluxo: [
+        { Codigo_IF: "CRA024007K9", Parcela: 1, Data_Pagamento: "2025-07-16", Pct_Amortizacao: 0.30, Fonte: "Termo de Securitização" },
+        { Codigo_IF: "CRA024007K9", Parcela: 2, Data_Pagamento: "2026-07-16", Pct_Amortizacao: 0.35, Fonte: "Termo de Securitização" },
+        { Codigo_IF: "CRA024007K9", Parcela: 3, Data_Pagamento: "2027-07-16", Pct_Amortizacao: 1.00, Fonte: "Termo de Securitização" }
+      ],
+      Partes: [
+        { Codigo_IF: "CRA024007K9", Papel: "Devedora", Nome: "Cooxupé", Tipo_Pessoa: "PJ", CPF_CNPJ: "20.032.353/0001-33", Municipio: "Guaxupé", UF: "MG" },
+        { Codigo_IF: "CRA024007K9", Papel: "Avalista", Nome: "Carlos Alberto Paulino da Costa", Tipo_Pessoa: "PF", CPF_CNPJ: "123.456.789-00", Municipio: "Guaxupé", UF: "MG" }
+      ],
+      Garantias: [
+        { Codigo_IF: "CRA024007K9", Tipo_Garantia: "Cessão Fiduciária", Descricao: "Recebíveis de contratos de exportação de café", Garantidores: "Cooxupé" }
+      ],
+      Imoveis: [
+        { Codigo_IF: "CRA024007K9", Matricula: "48.912", Cartorio: "1º RI Guaxupé", Municipio_Comarca: "Guaxupé", UF: "MG", Lavoura: "S", Alienado_Fiduciariamente: "N" }
+      ],
+      Despesas: [
+        { Codigo_IF: "CRA024007K9", Tipo: "Anual", Valor_RS: 85000 },
+        { Codigo_IF: "CRA024007K9", Tipo: "Flat", Valor_RS: 320000 }
+      ]
+    }
+  };
 
+  let state = {
+    data: structuredClone(DEFAULT_DATA),
+    selectedFundos: new Set(DEFAULT_DATA.fundos.map(f => f.Fundo)),
+    selectedIdxs: new Set(["CDI+", "IPCA+", "%CDI", "Pré"]),
+    selectedInsts: new Set(["CRA", "CPR-F", "CRI", "Debênture", "Cotas de FIDC", "Cotas de Fiagro", "Nota comercial", "CDCA", "Outros"]),
+    seg: "",
+    busca: "",
+    tab: "visao",
+    idxRank: "CDI+",
+    topN: 10,
+    taxasIdx: "CDI+",
+    dispGroup: "Fundo",
+    selectedFundoDetalhe: "KNCA11",
+    sort: { key: "Valor", dir: -1 }
+  };
 
-def mapear_colunas(cols) -> dict:
-    out = {}
-    for campo, chaves in COLUNAS.items():
-        for c in cols:
-            if norm(c) in chaves and c not in out.values():
-                out[campo] = c
-                break
-    return out
+  const norm = s => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const numBr = (v, dec = 0) => {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    return Number(v).toLocaleString("pt-BR", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  };
+  const brl = v => {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    const a = Math.abs(Number(v));
+    if (a >= 1e9) return `R$ ${numBr(v / 1e9, 2)} bi`;
+    if (a >= 1e6) return `R$ ${numBr(v / 1e6, 1)} mi`;
+    if (a >= 1e3) return `R$ ${numBr(v / 1e3, 0)} mil`;
+    return `R$ ${numBr(v, 0)}`;
+  };
+  const taxaTxt = (v, idx = "CDI+") => {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    if (idx === "CDI+") return `CDI + ${numBr(v, 2)}%`;
+    if (idx === "IPCA+") return `IPCA + ${numBr(v, 2)}%`;
+    if (idx === "%CDI") return `${numBr(v, 1)}% do CDI`;
+    if (idx === "Pré") return `${numBr(v, 2)}% a.a.`;
+    return `${numBr(v, 2)}%`;
+  };
+  const mascara = doc => {
+    if (!doc) return "—";
+    const m = String(doc).match(/^(\d{3})\.(\d{3})\.(\d{3})-(\d{2})$/);
+    return m ? `***.${m[2]}.${m[3]}-**` : String(doc);
+  };
+  const dataBr = d => {
+    if (!d) return "—";
+    const p = String(d).slice(0, 10).split("-");
+    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(d);
+  };
 
+  function getFiltered() {
+    const qn = norm(state.busca.trim());
+    return state.data.carteira.filter(r => {
+      if (!state.selectedFundos.has(r.Fundo)) return false;
+      if (!state.selectedIdxs.has(r.Indexador)) return false;
+      if (!state.selectedInsts.has(r.Instrumento)) return false;
+      if (state.seg && r.Segmento !== state.seg) return false;
+      if (qn) {
+        const hit = norm(r.Ativo).includes(qn) || norm(r.Devedor).includes(qn) || norm(r.Codigo_Ativo).includes(qn);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }
 
-@st.cache_data(show_spinner=False)
-def ler_planilha(conteudo: bytes | None) -> pd.DataFrame:
-    fonte_ = io.BytesIO(conteudo) if conteudo else ARQUIVO
-    try:
-        return pd.read_excel(fonte_, sheet_name="Carteira", dtype={"Codigo": str, "Vencimento": str, "Mes_Ref": str})
-    except ValueError:
-        return pd.read_excel(io.BytesIO(conteudo) if conteudo else ARQUIVO)
+  function mediaPond(rows) {
+    const valid = rows.filter(r => r.Cupom !== null && r.Cupom !== undefined && !Number.isNaN(Number(r.Cupom)) && Number(r.Valor) > 0);
+    const den = valid.reduce((s, r) => s + Number(r.Valor), 0);
+    if (!den) return null;
+    return valid.reduce((s, r) => s + Number(r.Cupom) * Number(r.Valor), 0) / den;
+  }
 
+  function getOperacoes(rows) {
+    const map = new Map();
+    for (const r of rows) {
+      const chave = (r.Codigo_Ativo && r.Codigo_Ativo.length > 3) ? r.Codigo_Ativo.toUpperCase() : norm(r.Ativo);
+      if (!map.has(chave)) map.set(chave, []);
+      map.get(chave).push(r);
+    }
+    const out = [];
+    for (const [chave, grp] of map.entries()) {
+      const vol = grp.reduce((s, r) => s + Number(r.Valor), 0);
+      const idx = grp[0].Indexador;
+      const taxa = mediaPond(grp);
+      const fundos = [...new Set(grp.map(r => r.Fundo))].sort();
+      const taxasIdx = grp.filter(r => r.Indexador === idx && r.Cupom != null).map(r => Number(r.Cupom));
+      const bps = taxasIdx.length > 1 ? (Math.max(...taxasIdx) - Math.min(...taxasIdx)) * 100 : null;
+      out.push({
+        chave,
+        ativo: grp[0].Ativo,
+        devedor: grp[0].Devedor,
+        codigo: grp[0].Codigo_Ativo || "—",
+        instrumento: grp[0].Instrumento,
+        indexador: idx,
+        taxa,
+        bps,
+        volume: vol,
+        nFundos: fundos.length,
+        fundos: fundos.join(", "),
+        rows: grp
+      });
+    }
+    return out;
+  }
 
-COL_FUNDOS = {
-    "fundo": ["fundo", "ticker", "codigo"], "nome": ["nome", "nomefundo", "nomedofundo", "razaosocial"], "gestora": ["gestora", "gestor"],
-    "base": ["mesref", "database", "datadebase", "base", "mes", "referencia"], "pl": ["plrs", "pl", "plrmilhoes", "plrsmilhoes", "patrimonioliquido", "patrimonioliquidors", "patrimonio"],
-    "caixa": ["caixa", "caixadopl", "caixapl", "caixa%"],
-}
+  function initFilters() {
+    const allFundos = [...new Set(state.data.carteira.map(r => r.Fundo))].sort();
+    state.selectedFundos = new Set(allFundos);
+    const fBox = document.getElementById("f-fundos");
+    fBox.innerHTML = allFundos.map(f => `<label><input type="checkbox" value="${f}" checked /> ${f}</label>`).join("");
+    fBox.onchange = e => {
+      if (e.target.type !== "checkbox") return;
+      e.target.checked ? state.selectedFundos.add(e.target.value) : state.selectedFundos.delete(e.target.value);
+      renderAll();
+    };
 
+    const allIdxs = [...new Set(state.data.carteira.map(r => r.Indexador))];
+    state.selectedIdxs = new Set(allIdxs);
+    const iBox = document.getElementById("f-idxs");
+    iBox.innerHTML = allIdxs.map(i => `<label><input type="checkbox" value="${i}" checked /> ${i}</label>`).join("");
+    iBox.onchange = e => {
+      if (e.target.type !== "checkbox") return;
+      e.target.checked ? state.selectedIdxs.add(e.target.value) : state.selectedIdxs.delete(e.target.value);
+      renderAll();
+    };
 
-@st.cache_data(show_spinner=False)
-def ler_fundos(conteudo: bytes | None) -> pd.DataFrame:
-    """Dados de cada fundo (PL, gestora, data-base, caixa), só da aba "Fundos" da própria planilha. Sem a aba, os campos ficam em branco."""
-    bruto = None
-    try:
-        bruto = pd.read_excel(io.BytesIO(conteudo) if conteudo else ARQUIVO, sheet_name="Fundos")
-    except Exception:
-        bruto = None
-    if bruto is None or bruto.empty:
-        return pd.DataFrame()
-    mp = {}
-    for campo, chaves in COL_FUNDOS.items():
-        for c in bruto.columns:
-            if norm(c) in chaves and c not in mp.values():
-                mp[campo] = c
-                break
-    if "fundo" not in mp or "pl" not in mp:
-        return pd.DataFrame()
-    f = pd.DataFrame({"Fundo": bruto[mp["fundo"]].astype(str).str.strip()})
-    f["Nome"] = bruto[mp["nome"]].astype(str).replace({"nan": ""}) if "nome" in mp else ""
-    f["Gestora"] = bruto[mp["gestora"]].astype(str).replace({"nan": ""}) if "gestora" in mp else ""
-    f["Base"] = bruto[mp["base"]].astype(str).replace({"nan": ""}) if "base" in mp else ""
-    pl = bruto[mp["pl"]].map(para_numero)
-    # PL informado em R$ milhões (ex.: 2.164,5) ou em reais: abaixo de 1 milhão, considera milhões
-    f["PL"] = np.where(pl < 1e6, pl * 1e6, pl)
-    cx = bruto[mp["caixa"]].map(para_numero) if "caixa" in mp else pd.Series(np.nan, index=bruto.index)
-    if cx.notna().any() and cx.dropna().abs().median() < 1:
-        cx = cx * 100
-    f["Caixa"] = cx
-    return f[f["Fundo"].str.len() > 0].drop_duplicates("Fundo").reset_index(drop=True)
+    const allInsts = [...new Set(state.data.carteira.map(r => r.Instrumento))];
+    state.selectedInsts = new Set(allInsts);
+    const insBox = document.getElementById("f-insts");
+    insBox.innerHTML = allInsts.map(i => `<label><input type="checkbox" value="${i}" checked /> ${i}</label>`).join("");
+    insBox.onchange = e => {
+      if (e.target.type !== "checkbox") return;
+      e.target.checked ? state.selectedInsts.add(e.target.value) : state.selectedInsts.delete(e.target.value);
+      renderAll();
+    };
 
+    const segs = [...new Set(state.data.carteira.map(r => r.Segmento).filter(Boolean))].sort();
+    const selSeg = document.getElementById("f-seg");
+    selSeg.innerHTML = `<option value="">Todos os segmentos</option>` + segs.map(s => `<option value="${s}">${s}</option>`).join("");
+    selSeg.onchange = () => { state.seg = selSeg.value; renderAll(); };
 
-def preparar(bruto: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    mp = mapear_colunas(bruto.columns)
-    faltam = [c for c in ["fundo", "ativo", "valor"] if c not in mp]
-    if faltam:
-        raise ValueError("A planilha precisa das colunas Fundo, Ativo e Valor. Não encontrei: " + ", ".join(faltam) + ".")
-    df = pd.DataFrame({
-        "Fundo": bruto[mp["fundo"]].astype(str).str.strip(),
-        "Ativo": bruto[mp["ativo"]].astype(str).str.strip(),
-        "Codigo": bruto[mp["codigo"]].astype(str).str.strip().replace({"nan": "", "-": "", "None": ""}) if "codigo" in mp else "",
-        "Valor": bruto[mp["valor"]].map(para_numero),
-    })
-    df["Indexador"] = bruto[mp["indexador"]].map(indexador_de) if "indexador" in mp else "Sem indexador"
-    if "taxa" in mp:
-        t = bruto[mp["taxa"]].map(para_numero)
-        # Excel guarda 3,80% como 0,038: se a mediana estiver abaixo de 1, a coluna está em fração
-        if t.dropna().abs().median() < 1:
-            t = t * 100
-        df["Taxa"] = t
-    else:
-        df["Taxa"] = np.nan
-    df.loc[df["Indexador"] == "Sem indexador", "Taxa"] = np.nan
-    # "CDI" com taxa acima de 30 é percentual do CDI (ex.: 104% do CDI), não spread
-    df.loc[(df["Indexador"] == "CDI+") & (df["Taxa"] > 30), "Indexador"] = "%CDI"
-    if "instrumento" in mp:
-        ti = bruto[mp["instrumento"]].astype(str).str.strip().replace({"Cota de Fiagro": "Cotas de Fiagro", "Cota de FIDC": "Cotas de FIDC", "nan": ""})
-        df["Instrumento"] = np.where(ti != "", ti, df["Ativo"].map(instrumento_de))
-    else:
-        df["Instrumento"] = df["Ativo"].map(instrumento_de)
-    dv = bruto[mp["devedor"]].astype(str).str.strip().replace({"nan": "", "None": ""}) if "devedor" in mp else pd.Series("", index=bruto.index)
-    df["Devedor"] = np.where(dv != "", dv, df["Ativo"].map(devedor_de))
-    df["LTV"] = bruto[mp["ltv"]].map(para_numero) * (100 if bruto[mp["ltv"]].map(para_numero).dropna().median() < 1.5 else 1) if "ltv" in mp else np.nan
-    df["Segmento"] = bruto[mp["segmento"]].fillna("").astype(str).str.strip().replace({"nan": "", "None": ""}) if "segmento" in mp else ""
-    df["Vencimento"] = pd.to_datetime(bruto[mp["vencimento"]].astype(str).str[:10], errors="coerce") if "vencimento" in mp else pd.NaT
-    df["Duration"] = bruto[mp["duration"]].map(para_numero) if "duration" in mp else np.nan
-    df["Rating"] = bruto[mp["rating"]].astype(str).replace({"nan": ""}) if "rating" in mp else ""
-    df["Mes"] = bruto[mp["mes"]].astype(str).str[:7] if "mes" in mp else ""
-    df["Gestora"] = bruto[mp["gestora"]].astype(str).str.strip().replace({"nan": ""}) if "gestora" in mp else ""
-    pp = bruto[mp["pct_pl"]].map(para_numero) if "pct_pl" in mp else pd.Series(np.nan, index=bruto.index)
-    if pp.notna().any() and pp.dropna().abs().median() < 0.5:
-        pp = pp * 100
-    df["PctPL"] = pp
-    df = df[(df["Ativo"] != "") & (df["Ativo"].str.lower() != "nan") & df["Valor"].notna() & (df["Valor"] > 0)]
-    df = df[~df["Ativo"].map(norm).str.startswith(("total", "caixa", "patrimonio", "rendimentos")) & (df["Instrumento"] != "Caixa")]
-    return df.reset_index(drop=True), mp
+    const inpBusca = document.getElementById("f-busca");
+    inpBusca.oninput = () => { state.busca = inpBusca.value; renderAll(); };
+  }
 
+  function renderAll() {
+    const rows = getFiltered();
+    const total = rows.reduce((s, r) => s + Number(r.Valor), 0);
+    document.getElementById("cnt-carteira").textContent = rows.length;
+    document.getElementById("capa-meta").textContent = `${state.data.fundos.length} fundos e ${state.data.carteira.length} ativos na base carregada`;
 
-def media_pond(d: pd.DataFrame, col="Taxa"):
-    x = d[d[col].notna()]
-    return float((x[col] * x["Valor"]).sum() / x["Valor"].sum()) if len(x) and x["Valor"].sum() > 0 else None
-
-
-def dispersao(d: pd.DataFrame, por: str) -> pd.DataFrame:
-    out = []
-    for g, x in d[d["Taxa"].notna()].groupby(por):
-        out.append({por: g, "Ativos": len(x), "Volume": x["Valor"].sum(), "Mínimo": x["Taxa"].min(), "Média ponderada": media_pond(x),
-                    "Mediana": x["Taxa"].median(), "Máximo": x["Taxa"].max()})
-    return pd.DataFrame(out).sort_values("Volume", ascending=False) if out else pd.DataFrame()
-
-
-def operacoes(d: pd.DataFrame) -> pd.DataFrame:
-    """Agrupa o mesmo ativo em todos os fundos: pelo código; sem código, pelo nome normalizado."""
-    x = d.copy()
-    x["Chave"] = np.where(x["Codigo"].astype(str).str.len() > 3, x["Codigo"].astype(str).str.upper(), x["Ativo"].map(norm))
-    linhas = []
-    for k, g in x.groupby("Chave"):
-        idx = g.groupby("Indexador")["Valor"].sum().idxmax()
-        gi = g[g["Indexador"] == idx]
-        linhas.append({"Chave": k, "Ativo": g.loc[g["Valor"].idxmax(), "Ativo"], "Devedor": g["Devedor"].iloc[0], "Codigo": g["Codigo"].iloc[0],
-                       "Instrumento": g["Instrumento"].iloc[0], "Indexador": idx, "Taxa": media_pond(gi),
-                       "Volume": g["Valor"].sum(), "Nº fundos": g["Fundo"].nunique(), "Fundos": ", ".join(sorted(g["Fundo"].unique()))})
-    return pd.DataFrame(linhas)
-
-
-def rank_view(r: pd.DataFrame, total: float, curto=False, com_fundo=False) -> pd.DataFrame:
-    cod = r["Codigo"].astype(str).str.strip().replace({"": "—", "nan": "—", "None": "—"})
-    v = pd.DataFrame({"#": r["#"], "Operação": r["Ativo"], "Código": cod, "Instrumento": r["Instrumento"],
-                      "Taxa": [taxa_txt(t, i) for t, i in zip(r["Taxa"], r["Indexador"])],
-                      "Volume": (r["Volume"] / 1e3).round(0), "% do total": (r["Volume"] / total * 100).round(2), "Fundos": r["Fundos"]})
-    if curto:
-        v = v.drop(columns=["Instrumento", "% do total", "Fundos"])
-        v["Operação"] = v["Operação"].str.replace(r"^(CRA|CRI|CPR-F|CPR|Debênture|FIDC|FIAGRO|CDCA|NC)\s+", "", regex=True)
-    if com_fundo:
-        # rankings de taxa: o fundo que detém a operação no lugar da numeração
-        v = v.drop(columns=[c for c in ["#", "Fundos"] if c in v.columns])
-        v.insert(2, "Fundo", r["Fundos"].values)
-    return v
-
-
-def RANK_CFG(total, vmax, idx=None):
-    return {
-        "#": st.column_config.NumberColumn("#", width=32 if COMPACTO else 40),
-        "Operação": st.column_config.TextColumn("Operação", width=135 if COMPACTO else "medium"),
-        "Taxa": st.column_config.TextColumn("Taxa", width=95 if COMPACTO else None),
-        "Volume": st.column_config.NumberColumn("R$ mil" if COMPACTO else "Volume (R$ mil)", format="localized", width=75 if COMPACTO else None),
-        "% do total": st.column_config.NumberColumn("% do total", format="%.2f%%"),
-        "Fundos": st.column_config.TextColumn("Fundos", width="medium"),
-        "Fundo": st.column_config.TextColumn("Fundo", width=80 if COMPACTO else "small"),
-        "Código": st.column_config.TextColumn("Código", width=105 if COMPACTO else "small"),
+    // Alerta de eventos de crédito a partir da aba CRA
+    const vencidos = (state.data.docs.CRA || []).filter(c => /vencido/i.test(c.Situacao || ""));
+    const alertaEl = document.getElementById("alerta-credito");
+    if (vencidos.length) {
+      const links = vencidos.map(c => `<a data-cra="${c.Codigo_IF}">${c.Nome_Ativo || c.Codigo_IF} (${c.Devedor})</a>`).join("; ");
+      alertaEl.style.display = "flex";
+      alertaEl.innerHTML = `<div><b>Evento de crédito:</b> ${links} consta(m) como vencido(s) nos documentos da emissão.</div>`;
+      alertaEl.querySelectorAll("a[data-cra]").forEach(a => { a.onclick = () => abrirFichaCRA(a.dataset.cra); });
+    } else {
+      alertaEl.style.display = "none";
     }
 
-
-def hhi(valores: pd.Series) -> float:
-    s = valores / valores.sum()
-    return float((s ** 2).sum() * 10000)
-
-
-def estilo(fig, altura=380, legenda=True):
-    if COMPACTO:
-        altura = max(260, int(altura * 0.75))
-    fig.update_layout(
-        template="simple_white", height=altura, separators=",.", margin=dict(l=4, r=8, t=10, b=4) if COMPACTO else dict(l=8, r=16, t=10, b=8),
-        font=dict(family="Schibsted Grotesk, Segoe UI, sans-serif", size=11 if COMPACTO else 13, color=INK), dragmode=False,
-        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", showlegend=legenda,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, title=None),
-        hoverlabel=dict(bgcolor="white", font_size=13),
-    )
-    fig.update_xaxes(showgrid=False, linecolor=LINE, tickfont=dict(color=MUTED), fixedrange=True)
-    fig.update_yaxes(showgrid=True, gridcolor="#EEF0F2", linecolor=LINE, tickfont=dict(color=MUTED), fixedrange=True)
-    return fig
-
-
-def mostrar(fig, dados: pd.DataFrame | None = None, nome: str = "grafico"):
-    """Mostra o gráfico com o botão de baixar imagem (canto superior direito) e, se houver, os dados em Excel."""
-    cfg = {"displaylogo": False, "modeBarButtons": [["toImage"]],
-           "toImageButtonOptions": {"format": "png", "filename": f"monitor_{nome}", "scale": 2}}
-    try:
-        st.plotly_chart(fig, width="stretch", config=cfg, key=f"g_{nome}")
-    except TypeError:
-        st.plotly_chart(fig, use_container_width=True, config=cfg, key=f"g_{nome}")
-    if dados is not None and len(dados):
-        buf = io.BytesIO()
-        dados.to_excel(buf, index=False, sheet_name="dados")
-        st.download_button("Baixar dados (Excel)", buf.getvalue(), file_name=f"monitor_{nome}.xlsx", key=f"dl_{nome}",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
-
-def legenda_fig(n, titulo, sub=""):
-    st.markdown(f'<div class="fig">Figura {n}</div><div class="figt">{titulo}</div>' + (f'<div class="figs">{sub}</div>' if sub else ""), unsafe_allow_html=True)
-
-
-def fonte(txt="carteiras informadas nos relatórios de gestão dos fundos."):
-    st.markdown(f'<div class="src">Fonte: {txt}</div>', unsafe_allow_html=True)
-
-
-def tabela(df, **kw):
-    try:
-        st.dataframe(df, hide_index=True, width="stretch", **kw)
-    except TypeError:
-        st.dataframe(df, hide_index=True, use_container_width=True, **kw)
-
-
-# ---------------------------------------------------------------------------
-# Dados
-# ---------------------------------------------------------------------------
-with st.sidebar:
-    st.markdown("### Base de dados")
-    origem = st.radio("Origem", ["Planilha do repositório", "Enviar outra planilha"], label_visibility="collapsed")
-    conteudo = None
-    if origem == "Enviar outra planilha":
-        up = st.file_uploader("Planilha (.xlsx)", type=["xlsx", "xls"])
-        if up is None:
-            st.info("Envie uma planilha com as colunas Fundo, Ativo e Valor.")
-            st.stop()
-        conteudo = up.getvalue()
-
-try:
-    df_all, mapa = preparar(ler_planilha(conteudo))
-    fundos_info = ler_fundos(conteudo)
-except FileNotFoundError:
-    st.error(f"Não encontrei o arquivo {ARQUIVO} no repositório. Confira o nome do arquivo ou envie a planilha pela barra lateral.")
-    st.stop()
-except Exception as e:
-    st.error(f"Não foi possível ler a planilha: {e}")
-    st.stop()
-
-if df_all.empty:
-    st.warning("A planilha não tem linhas com Fundo, Ativo e Valor preenchidos.")
-    st.stop()
-
-# ---------------------------------------------------------------------------
-# Filtros
-# ---------------------------------------------------------------------------
-with st.sidebar:
-    st.markdown("### Filtros")
-    fundos_disp = sorted(df_all["Fundo"].unique())
-    fundos = st.multiselect("Fundos", fundos_disp, default=fundos_disp)
-    idx_disp = [i for i in ["CDI+", "IPCA+", "%CDI", "Pré"] if i in set(df_all["Indexador"])] + sorted(set(df_all["Indexador"]) - {"CDI+", "IPCA+", "%CDI", "Pré"})
-    idxs = st.multiselect("Indexador", idx_disp, default=idx_disp)
-    inst_disp = sorted(df_all["Instrumento"].unique())
-    insts = st.multiselect("Instrumento", inst_disp, default=inst_disp)
-    segs = []
-    if (df_all["Segmento"] != "").any():
-        seg_disp = sorted(s for s in df_all["Segmento"].unique() if s)
-        segs = st.multiselect("Segmento", seg_disp, default=seg_disp)
-    busca = st.text_input("Buscar ativo, devedor ou código")
-    COMPACTO = st.toggle("Modo celular (tabelas e gráficos enxutos)", value=COMPACTO, help="Ligado automaticamente quando o app é aberto no celular.")
-    st.markdown("---")
-    with st.expander("Como enriquecer a planilha"):
-        st.markdown(
-            "**Fundos:** patrimônio líquido, gestora e data-base vêm da aba **Fundos** da planilha. "
-            "As fichas de cada CRA usam as abas **CRA, Fluxo, Partes, Garantias, Imoveis e Despesas**.\n\n"
-            "Além de **Fundo, Ativo, Codigo_Ativo, Valor, Indexador e Cupom**, o painel usa, se existirem, as colunas "
-            "**Segmento** (produtor, cooperativa, distribuidora…), **Vencimento**, **Duration**, **Rating** e **Mes** "
-            "(mês de referência da carteira, AAAA-MM). Com elas aparecem as análises por setor, por prazo e a evolução mensal."
-        )
-
-df = df_all[df_all["Fundo"].isin(fundos) & df_all["Indexador"].isin(idxs) & df_all["Instrumento"].isin(insts)]
-if segs:
-    df = df[df["Segmento"].isin(segs) | (df["Segmento"] == "")]
-if busca:
-    nb = norm(busca)
-    df = df[df["Ativo"].map(norm).str.contains(nb) | df["Devedor"].map(norm).str.contains(nb) | df["Codigo"].map(norm).str.contains(nb)]
-
-tem_seg = (df["Segmento"] != "").any()
-tem_venc = df["Vencimento"].notna().any() or df["Duration"].notna().any()
-_todos_fundos = sorted(df_all["Fundo"].unique())
-CORES_FUNDO = {f: PALETA_FUNDOS[i % len(PALETA_FUNDOS)] for i, f in enumerate(_todos_fundos)}
-GESTORA = dict(zip(fundos_info["Fundo"], fundos_info["Gestora"])) if len(fundos_info) else {}
-for _f, _g in df_all[df_all["Gestora"] != ""].groupby("Fundo")["Gestora"].first().items():
-    GESTORA.setdefault(_f, _g)
-BASE = dict(zip(fundos_info["Fundo"], fundos_info["Base"])) if len(fundos_info) else {}
-PL_FUNDO = dict(zip(fundos_info["Fundo"], fundos_info["PL"])) if len(fundos_info) else {}
-
-# ---------------------------------------------------------------------------
-# Documentos das emissões e fichas em camadas (CRA e devedor)
-# ---------------------------------------------------------------------------
-from urllib.parse import urlencode
-
-
-@st.cache_data(show_spinner=False)
-def ler_docs(conteudo: bytes | None) -> dict:
-    texto = {c: str for c in ["Matricula", "Codigo_IF", "CPF_CNPJ", "CNPJ_CPF_Devedor"]}
-    try:
-        abas = pd.read_excel(io.BytesIO(conteudo) if conteudo else ARQUIVO, sheet_name=None, dtype=texto)
-    except Exception:
-        abas = {}
-    out = {}
-    for nome in ["CRA", "Fluxo", "Partes", "Garantias", "Imoveis", "Despesas"]:
-        out[nome] = abas.get(nome, pd.DataFrame()).dropna(how="all").reset_index(drop=True)
-    for c in ["Data_Emissao", "Data_Vencimento"]:
-        if c in out["CRA"]:
-            out["CRA"][c] = pd.to_datetime(out["CRA"][c], errors="coerce")
-    if "Data_Pagamento" in out["Fluxo"]:
-        out["Fluxo"]["Data_Pagamento"] = pd.to_datetime(out["Fluxo"]["Data_Pagamento"], errors="coerce")
-    for nome, cols in {"Fluxo": ["Pct_Amortizacao"], "Despesas": ["Valor_RS"], "CRA": ["Taxa_aa", "Valor_Total_RS", "Quantidade", "Valor_Unitario_RS", "Sacas_60kg"]}.items():
-        for c in cols:
-            if c in out[nome]:
-                out[nome][c] = pd.to_numeric(out[nome][c], errors="coerce")
-    return out
-
-
-DOCS = ler_docs(conteudo)
-CRA_DOC = DOCS["CRA"].set_index("Codigo_IF") if len(DOCS["CRA"]) else pd.DataFrame()
-MOSTRAR_CPF_COMPLETO = False
-
-
-def vazio(v) -> bool:
-    if v is None or v is pd.NaT:
-        return True
-    if isinstance(v, float) and np.isnan(v):
-        return True
-    return isinstance(v, str) and v.strip() in ("", "nan", "None", "NaT")
-
-
-def link(**p) -> str:
-    return "?" + urlencode({k: str(v) for k, v in p.items() if v is not None})
-
-
-def ir(**p):
-    st.query_params.clear()
-    for k, v in p.items():
-        st.query_params[k] = v
-    st.rerun()
-
-
-def situacao(cod) -> str:
-    if cod in CRA_DOC.index and not vazio(CRA_DOC.loc[cod].get("Situacao")):
-        return str(CRA_DOC.loc[cod, "Situacao"])
-    return ""
-
-
-def mascara(doc) -> str:
-    if vazio(doc):
-        return "—"
-    d = str(doc)
-    m = re.match(r"^(\d{3})\.(\d{3})\.(\d{3})-(\d{2})$", d)
-    return d if (MOSTRAR_CPF_COMPLETO or not m) else f"***.{m.group(2)}.{m.group(3)}-**"
-
-
-def data_br(v) -> str:
-    return "—" if vazio(v) else pd.Timestamp(v).strftime("%d/%m/%Y")
-
-
-def tabela_nav(dfv, destinos, chave, **kw):
-    """Tabela nativa em que marcar uma linha abre a ficha correspondente."""
-    try:
-        ev = st.dataframe(dfv, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row", key=f"nav_{chave}", **kw)
-        rows = ev.selection.rows if ev and ev.selection else []
-        if rows and destinos[rows[0]]:
-            ir(**destinos[rows[0]])
-    except TypeError:
-        tabela(dfv, **kw)
-
-
-def kpis_html(itens):
-    st.markdown('<div class="kpis">' + "".join(f'<div class="kpi"><div class="l">{l}</div><div class="v">{v}</div><div class="n">{n}</div></div>'
-                                               for l, v, n in itens) + "</div>", unsafe_allow_html=True)
-
-
-def campos_html(pares):
-    st.markdown('<div class="campos">' + "".join(f'<div class="campo"><div class="l">{l}</div><div class="v">{"—" if vazio(v) else v}</div></div>'
-                                                for l, v in pares) + "</div>", unsafe_allow_html=True)
-
-
-def trilha(*itens):
-    st.markdown('<div class="trilha">' + "  ›  ".join(f'<a href="{h}" target="_self">{r}</a>' if h else r for r, h in itens) + "</div>",
-                unsafe_allow_html=True)
-
-
-def ficha_cra(cod):
-    pos = df_all[df_all["Codigo"] == cod]
-    tem = cod in CRA_DOC.index
-    if pos.empty and not tem:
-        st.warning("Ativo não encontrado.")
-        return
-    nome = CRA_DOC.loc[cod, "Nome_Ativo"] if tem else pos.iloc[0]["Ativo"]
-    trilha(("Monitor", link()), (str(nome), None))
-    if not tem:
-        a = pos.iloc[0]
-        st.markdown(f'<div class="figt" style="font-size:26px">{nome}</div><div class="figs">{cod} · documentos da emissão ainda não carregados</div>', unsafe_allow_html=True)
-        campos_html([("Instrumento", a["Instrumento"]), ("Taxa informada", taxa_txt(a["Taxa"], a["Indexador"])), ("Devedor", a["Devedor"]),
-                     ("Setor", a["Segmento"] or "—"), ("Vencimento", data_br(a["Vencimento"]) if not vazio(a["Vencimento"]) else "—"), ("Fundos", ", ".join(sorted(pos["Fundo"].unique())))])
-    else:
-        c = CRA_DOC.loc[cod]
-        dev = c["Devedor"]
-        st.markdown(f'<div class="sc-id">CRA · {cod} · {c["Securitizadora"]}</div><div class="figt" style="font-size:28px">{nome}</div>'
-                    f'<div class="figs">Devedor: <a href="{link(v="devedor", d=dev)}" target="_self"><b>{dev}</b></a>'
-                    + (f' · {c["Grupo_Economico"]}' if not vazio(c.get("Grupo_Economico")) else "") + "</div>", unsafe_allow_html=True)
-        if "vencido" in norm(situacao(cod)):
-            dias = (pd.Timestamp.today().normalize() - pd.Timestamp(c["Data_Vencimento"])).days
-            st.markdown(f'<div class="alerta"><b>{c["Situacao"]}.</b> Vencimento em {data_br(c["Data_Vencimento"])}, há {dias} dias. Fonte: {c.get("Fonte_Situacao")}.</div>',
-                        unsafe_allow_html=True)
-        prazo = (pd.Timestamp(c["Data_Vencimento"]) - pd.Timestamp(c["Data_Emissao"])).days / 365.25
-        kpis_html([("Valor da emissão", brl(c["Valor_Total_RS"]), f"{num_br(c.get('Quantidade'))} CRA de {brl(c.get('Valor_Unitario_RS'))}"),
-                   ("Remuneração", taxa_txt(c["Taxa_aa"] * 100, indexador_de(c["Indexador"])), "na emissão"),
-                   ("Emissão", data_br(c["Data_Emissao"]), f"prazo de {num_br(prazo, 1)} anos"), ("Vencimento", data_br(c["Data_Vencimento"]), situacao(cod) or ""),
-                   ("Nos fundos da base", brl(pos["Valor"].sum()), f"{pos['Fundo'].nunique()} fundo(s)"), ("Classe", c.get("Classe") or "—", f"série {c.get('Serie')}")])
-        st.markdown('<div class="h2">Características</div>', unsafe_allow_html=True)
-        campos_html([("Securitizadora", c["Securitizadora"]), ("Emissão", f"{c.get('Numero_Emissao')} emissão, série {c.get('Serie')}"),
-                     ("Lastro", c.get("Lastro_Identificacao") or c.get("Tipo_Lastro")),
-                     ("Produto", f"{c.get('Produto')}, {num_br(c.get('Sacas_60kg'))} sacas" if not vazio(c.get("Produto")) else "—"), ("Safras", c.get("Safras")),
-                     ("Remuneração", c.get("Remuneracao_Texto")), ("Agente fiduciário", c.get("Agente_Fiduciario")), ("Coordenador líder", c.get("Coordenador_Lider")),
-                     ("Custodiante", c.get("Custodiante")), ("Escriturador", c.get("Escriturador")), ("Auditor", c.get("Auditor")), ("Fonte", c.get("Fonte"))])
-        f = DOCS["Fluxo"][DOCS["Fluxo"]["Codigo_IF"] == cod].sort_values("Parcela") if len(DOCS["Fluxo"]) else pd.DataFrame()
-        if len(f):
-            saldo, am, sal = 1.0, [], []
-            for p in f["Pct_Amortizacao"].fillna(0):
-                a_ = saldo * float(p)
-                saldo -= a_
-                am.append(a_ * 100)
-                sal.append(saldo * 100)
-            f = f.assign(Amort=am, Saldo=sal)
-            fa = f[f["Amort"] > 0]
-            legenda_fig(1, f"{num_br(fa['Amort'].iloc[-1], 0)}% do valor ficou para o último pagamento",
-                        "Cronograma: amortizações em % do valor original e saldo devedor previsto. Tracejado: hoje")
-            fig = go.Figure()
-            fig.add_bar(x=fa["Data_Pagamento"], y=fa["Amort"], name="Amortização", marker_color=GOLD, width=1000 * 3600 * 24 * 40,
-                        text=[f"{num_br(v, 1)}%" for v in fa["Amort"]], textposition="outside", cliponaxis=False)
-            fig.add_scatter(x=f["Data_Pagamento"], y=f["Saldo"], name="Saldo devedor previsto", mode="lines", line=dict(color=INK, width=2, shape="hv"))
-            fig.add_vline(x=pd.Timestamp.today().normalize().timestamp() * 1000, line=dict(color=MUTED, dash="dash", width=1))
-            fig.update_yaxes(ticksuffix="%", range=[0, 112], title=None)
-            mostrar(estilo(fig, 340), f[["Parcela", "Data_Pagamento", "Amort", "Saldo"]].rename(columns={"Amort": "Amortizado (% do original)", "Saldo": "Saldo (% do original)"}),
-                    f"cronograma_{cod}")
-            fonte(f"{f['Fonte'].iloc[0]}.")
-        g = DOCS["Garantias"][DOCS["Garantias"]["Codigo_IF"] == cod] if len(DOCS["Garantias"]) else pd.DataFrame()
-        im = DOCS["Imoveis"][DOCS["Imoveis"]["Codigo_IF"] == cod] if len(DOCS["Imoveis"]) else pd.DataFrame()
-        if len(g) or len(im):
-            st.markdown('<div class="h2">Garantias e imóveis</div>', unsafe_allow_html=True)
-        if len(g):
-            tabela(g[["Tipo_Garantia", "Descricao", "Garantidores"]].rename(columns={"Tipo_Garantia": "Garantia", "Descricao": "Descrição"}))
-        if len(im):
-            st.markdown(f'<p class="note">{len(im)} matrículas: {(im["Lavoura"] == "S").sum()} com lavoura, {(im["Alienado_Fiduciariamente"] == "S").sum()} em alienação '
-                        f'fiduciária, {((im["Lavoura"] == "S") & (im["Alienado_Fiduciariamente"] == "S")).sum()} nas duas condições.</p>', unsafe_allow_html=True)
-            tabela(pd.DataFrame({"Matrícula": im["Matricula"], "Cartório": im["Cartorio"], "Comarca": im["Municipio_Comarca"] + "/" + im["UF"],
-                                 "Lavoura": im["Lavoura"].map({"S": "Sim", "N": "Não"}), "Alienação fiduciária": im["Alienado_Fiduciariamente"].map({"S": "Sim", "N": "Não"})}))
-        p = DOCS["Partes"][DOCS["Partes"]["Codigo_IF"] == cod] if len(DOCS["Partes"]) else pd.DataFrame()
-        if len(p):
-            st.markdown('<div class="h2">Partes</div>', unsafe_allow_html=True)
-            tabela_nav(pd.DataFrame({"Papel": p["Papel"], "Nome": p["Nome"], "CPF/CNPJ": p["CPF_CNPJ"].map(mascara),
-                                     "Local": [f"{m}/{u}" if not vazio(m) else "—" for m, u in zip(p["Municipio"], p["UF"])]}),
-                       [{"v": "devedor", "d": dev} if pp in ("Devedora", "Avalista", "Garantidor") else None for pp in p["Papel"]], f"prt_{cod}")
-            fonte("termo de securitização. Marque devedora, avalista ou garantidor para abrir a ficha do devedor.")
-        d = DOCS["Despesas"][DOCS["Despesas"]["Codigo_IF"] == cod] if len(DOCS["Despesas"]) else pd.DataFrame()
-        if len(d):
-            anual, flat = d.loc[d["Tipo"] == "Anual", "Valor_RS"].sum(), d.loc[d["Tipo"] == "Flat", "Valor_RS"].sum()
-            st.markdown(f'<p class="note"><b>Custo da estrutura:</b> {brl(anual)} por ano ({num_br(anual / c["Valor_Total_RS"] * 100, 2)}% da emissão) e {brl(flat)} na emissão.</p>',
-                        unsafe_allow_html=True)
-    if len(pos):
-        st.markdown('<div class="h2">Posição nos fundos</div>', unsafe_allow_html=True)
-        tabela(pd.DataFrame({"Fundo": pos["Fundo"], "Valor": (pos["Valor"] / 1e3).round(0), "% do PL": pos["PctPL"].round(2),
-                             "Taxa informada": [taxa_txt(t, i) for t, i in zip(pos["Taxa"], pos["Indexador"])]}),
-               column_config={"Valor": st.column_config.NumberColumn("Valor (R$ mil)", format="localized"), "% do PL": st.column_config.NumberColumn(format="%.2f%%")})
-        fonte()
-
-
-def ficha_devedor(dev):
-    cods = list(DOCS["CRA"].loc[DOCS["CRA"]["Devedor"] == dev, "Codigo_IF"]) if len(DOCS["CRA"]) else []
-    ops = df_all[(df_all["Devedor"] == dev) | df_all["Codigo"].isin(cods)].sort_values("Valor", ascending=False)
-    if ops.empty:
-        st.warning("Devedor não encontrado.")
-        return
-    trilha(("Monitor", link()), (dev, None))
-    grupo = DOCS["CRA"].loc[DOCS["CRA"]["Devedor"] == dev, "Grupo_Economico"].dropna() if cods else pd.Series(dtype=str)
-    st.markdown(f'<div class="sc-id">Devedor</div><div class="figt" style="font-size:28px">{dev}</div>'
-                + (f'<div class="figs">{grupo.iloc[0]} (agrupamento a confirmar)</div>' if len(grupo) else ""), unsafe_allow_html=True)
-    kpis_html([("Nos fundos da base", brl(ops["Valor"].sum()), f"{ops['Fundo'].nunique()} fundo(s)"), ("Operações", str(ops["Codigo"].nunique()), "ativos distintos"),
-               ("Taxa média", taxa_txt(media_pond(ops), ops["Indexador"].mode().iloc[0]), "ponderada pelo valor"), ("Emissões com documentos", str(len(cods)), "")])
-    st.markdown('<div class="h2">Onde este devedor toma crédito</div>', unsafe_allow_html=True)
-    lin = []
-    for _, r in ops.iterrows():
-        c = CRA_DOC.loc[r["Codigo"]] if r["Codigo"] in CRA_DOC.index else None
-        lin.append({"Operação": r["Ativo"], "Código": r["Codigo"], "Fundo": r["Fundo"], "Emissão": data_br(c["Data_Emissao"]) if c is not None else "—",
-                    "Volume emitido": round(c["Valor_Total_RS"] / 1e3) if c is not None else None, "Posição": round(r["Valor"] / 1e3),
-                    "Taxa": taxa_txt(r["Taxa"], r["Indexador"]), "Vencimento": data_br(c["Data_Vencimento"]) if c is not None else "—", "Situação": situacao(r["Codigo"])})
-    tabela_nav(pd.DataFrame(lin), [{"v": "cra", "id": c} for c in ops["Codigo"]], f"ops_{norm(dev)}",
-               column_config={"Volume emitido": st.column_config.NumberColumn("Volume emitido (R$ mil)", format="localized"),
-                              "Posição": st.column_config.NumberColumn("Posição (R$ mil)", format="localized")})
-    fonte("carteiras dos fundos e documentos das emissões. Marque uma linha para abrir a ficha do ativo.")
-    p = DOCS["Partes"][DOCS["Partes"]["Codigo_IF"].isin(cods) & DOCS["Partes"]["Papel"].isin(["Devedora", "Avalista", "Garantidor"])].drop_duplicates("Nome") \
-        if len(DOCS["Partes"]) and cods else pd.DataFrame()
-    if len(p):
-        st.markdown('<div class="h2">Pessoas e empresas ligadas</div>', unsafe_allow_html=True)
-        tabela(pd.DataFrame({"Papel": p["Papel"], "Nome": p["Nome"], "Tipo": p["Tipo_Pessoa"], "CPF/CNPJ": p["CPF_CNPJ"].map(mascara),
-                             "Local": [f"{m}/{u}" if not vazio(m) else "—" for m, u in zip(p["Municipio"], p["UF"])]}))
-        fonte("termos de securitização. O grupo econômico é uma inferência a partir das partes e endereços.")
-
-
-_V = st.query_params.get("v", "")
-if _V in ("cra", "devedor"):
-    st.markdown('<div class="capa" style="padding:22px 32px 20px"><div class="tg-t" style="font-size:28px;margin:0">Monitor de Crédito</div></div>', unsafe_allow_html=True)
-    if _V == "cra":
-        ficha_cra(st.query_params.get("id", ""))
-    else:
-        ficha_devedor(st.query_params.get("d", ""))
-    st.stop()
-
-
-# ---------------------------------------------------------------------------
-# Cabeçalho, indicadores e resumo
-# ---------------------------------------------------------------------------
-st.markdown(
-    '<div class="capa"><div class="kick"><b>Crédito privado agro</b></div>'
-    '<div class="tg-t">Monitor de Crédito</div>'
-    '<p class="tg-d">Taxas, volumes e as maiores operações das carteiras de Fiagros e FIDCs, em um só lugar.</p>'
-    f'<div class="tg-m">{df_all["Fundo"].nunique()} fundos e {len(df_all)} ativos na base</div></div>', unsafe_allow_html=True)
-
-if df.empty:
-    st.info("Nenhum ativo para os filtros escolhidos.")
-    st.stop()
-
-# alerta de evento de crédito (documentos das emissões)
-_venc = [c for c in df["Codigo"].unique() if "vencido" in norm(situacao(c))]
-if _venc:
-    _t = "; ".join(f'<a href="{link(v="cra", id=c)}" target="_self"><b>{df.loc[df["Codigo"] == c, "Ativo"].iloc[0]}</b></a> '
-                   f'({brl(df.loc[df["Codigo"] == c, "Valor"].sum())})' for c in _venc)
-    st.markdown(f'<div class="alerta"><b>Evento de crédito:</b> {_t} consta(m) como vencido(s) e não repactuado(s) nos documentos da emissão.</div>',
-                unsafe_allow_html=True)
-
-total = df["Valor"].sum()
-cdi = df[df["Indexador"] == "CDI+"]
-ipca = df[df["Indexador"] == "IPCA+"]
-por_dev = df.groupby("Devedor")["Valor"].sum().sort_values(ascending=False)
-top10 = por_dev.head(10).sum() / total * 100
-maior_dev, maior_pct = por_dev.index[0], por_dev.iloc[0] / total * 100
-cruzados = df.groupby("Devedor")["Fundo"].nunique()
-n_cruz = int((cruzados > 1).sum())
-
-kpis = [
-    ("Volume em carteira", brl(total), f"{df['Fundo'].nunique()} fundo(s)"),
-    ("Ativos", str(len(df)), f"{df['Devedor'].nunique()} devedores"),
-    ("Taxa média em CDI+", taxa_txt(media_pond(cdi)), f"{len(cdi)} ativos, ponderada por valor"),
-    ("Taxa média em IPCA+", taxa_txt(media_pond(ipca), "IPCA+"), f"{len(ipca)} ativos" if len(ipca) else "Nenhum ativo"),
-    ("10 maiores devedores", f"{num_br(top10, 1)}%", "do volume filtrado"),
-    ("Devedores em mais de um fundo", str(n_cruz), "mesmo risco em fundos diferentes" if n_cruz else "Nenhum"),
-]
-st.markdown('<div class="kpis">' + "".join(f'<div class="kpi"><div class="l">{l}</div><div class="v">{v}</div><div class="n">{n}</div></div>' for l, v, n in kpis) + "</div>",
-            unsafe_allow_html=True)
-
-disp_cdi = dispersao(cdi, "Fundo")
-frases = [f"Os {df['Fundo'].nunique()} fundo(s) filtrados somam {brl(total)} em {len(df)} ativos de {df['Devedor'].nunique()} devedores."]
-if len(cdi):
-    frases.append(f"Em CDI+, as taxas vão de {taxa_txt(cdi['Taxa'].min())} a {taxa_txt(cdi['Taxa'].max())}, com média ponderada de {taxa_txt(media_pond(cdi))}.")
-frases.append(f"O maior devedor é {maior_dev}, com {num_br(maior_pct, 1)}% do volume; os dez maiores somam {num_br(top10, 0)}%.")
-if n_cruz:
-    frases.append(f"{n_cruz} devedor(es) aparecem em mais de um fundo.")
-st.markdown(f'<p class="lead">{" ".join(frases)}</p>', unsafe_allow_html=True)
-if COMPACTO:
-    st.caption("Filtros de fundo, indexador e instrumento ficam no menu (seta › no canto superior esquerdo).")
-
-t1, t2, t3, t4, tpq, t5 = st.tabs(["Visão geral", "Taxas", "Concentração", "Fundos", "Pesquisa", "Carteira"])
-
-# ---------------------------------------------------------------------------
-# Visão geral
-# ---------------------------------------------------------------------------
-with t1:
-    c1, c2 = st.columns([1, 1], gap="large")
-    with c1:
-        vf = df.groupby("Fundo", as_index=False)["Valor"].sum().sort_values("Valor")
-        lider = vf.iloc[-1]
-        legenda_fig(1, f"{lider['Fundo']} reúne {num_br(lider['Valor'] / total * 100, 0)}% do volume" if len(vf) > 1 else f"{lider['Fundo']}: {brl(lider['Valor'])}",
-                    "Volume por fundo, R$ milhões")
-        vf["mi"] = vf["Valor"] / 1e6
-        vf["rot"] = vf.apply(lambda r: f"{num_br(r['mi'], 1)}  ({num_br(r['Valor'] / total * 100, 0)}%)", axis=1)
-        fig = px.bar(vf, x="mi", y="Fundo", orientation="h", text="rot", color="Fundo", color_discrete_map=CORES_FUNDO)
-        fig.update_traces(textposition="outside", cliponaxis=False, hovertemplate="%{y}<br>R$ %{x:,.1f} mi<extra></extra>")
-        fig.update_xaxes(title=None, showticklabels=False, range=[0, vf["mi"].max() * 1.6])
-        fig.update_yaxes(title=None, showgrid=False, categoryorder="total ascending")
-        mostrar(estilo(fig, max(220, 60 + 42 * len(vf)), legenda=False), vf[["Fundo", "Valor"]].sort_values("Valor", ascending=False), "volume_por_fundo")
-        fonte()
-    with c2:
-        ci = df.groupby(["Fundo", "Instrumento"], as_index=False)["Valor"].sum()
-        inst_tot = ci.groupby("Instrumento")["Valor"].sum().sort_values(ascending=False)
-        legenda_fig(2, f"{inst_tot.index[0]} responde por {num_br(inst_tot.iloc[0] / total * 100, 0)}% do volume",
-                    "Composição por instrumento, participação no volume de cada fundo")
-        ci["pct"] = ci["Valor"] / ci.groupby("Fundo")["Valor"].transform("sum") * 100
-        fig = px.bar(ci, x="pct", y="Fundo", color="Instrumento", orientation="h", color_discrete_map=CORES_INSTRUMENTO,
-                     category_orders={"Instrumento": list(inst_tot.index)},
-                     custom_data=["Instrumento", "Valor"])
-        fig.update_traces(hovertemplate="%{customdata[0]}: %{x:.1f}%<extra></extra>")
-        fig.update_xaxes(title=None, ticksuffix="%", range=[0, 100])
-        fig.update_yaxes(title=None, showgrid=False)
-        fig.update_layout(barmode="stack")
-        mostrar(estilo(fig, max(220, 90 + 42 * df["Fundo"].nunique())), ci.round({"pct": 2}).rename(columns={"pct": "% do fundo"}), "composicao_instrumento")
-        fonte()
-
-    # ---------------- Principais operações: rankings por volume e por taxa ----------------
-    st.markdown('<div class="h2">Principais operações</div>', unsafe_allow_html=True)
-    st.markdown('<p class="note">Cada operação reúne o mesmo ativo em todos os fundos filtrados (pelo código; sem código, pelo nome). '
-                'Volume é a soma das posições; taxa é a média ponderada pelo volume.</p>', unsafe_allow_html=True)
-    ops = operacoes(df)
-    n_rank = st.select_slider("Tamanho dos rankings", options=[5, 10, 15, 20, 30], value=10 if COMPACTO else 15)
-
-    st.markdown(f'<div class="figt">Maiores operações por volume</div><div class="figs">Top {n_rank}, todas as taxas e indexadores</div>', unsafe_allow_html=True)
-    rv = ops.sort_values("Volume", ascending=False).head(n_rank).reset_index(drop=True)
-    rv.insert(0, "#", range(1, len(rv) + 1))
-    tabela_nav(rank_view(rv, total, curto=COMPACTO, com_fundo=True), [{"v": "cra", "id": c} if len(str(c)) > 3 else None for c in rv["Codigo"]], "rk_vol",
-               column_config=RANK_CFG(total, rv["Volume"].max()), height=38 + 35 * len(rv))
-    st.markdown('<div class="src">Marque uma linha para abrir a ficha da operação.</div>', unsafe_allow_html=True)
-    fonte()
-
-    idx_rank = [i for i in ["CDI+", "IPCA+", "%CDI", "Pré"] if (ops["Indexador"] == i).any()]
-    if idx_rank:
-        idx_r = st.radio("Indexador dos rankings de taxa", idx_rank, horizontal=True)
-        base = ops[(ops["Indexador"] == idx_r) & ops["Taxa"].notna()]
-        c1, c2 = st.columns(2, gap="large")
-        for col, titulo, asc in [(c1, "Maiores taxas", False), (c2, "Menores taxas", True)]:
-            with col:
-                rt = base.sort_values(["Taxa", "Volume"], ascending=[asc, False]).head(n_rank).reset_index(drop=True)
-                rt.insert(0, "#", range(1, len(rt) + 1))
-                st.markdown(f'<div class="figt">{titulo} em {idx_r}</div><div class="figs">Top {min(n_rank, len(rt))} operações</div>', unsafe_allow_html=True)
-                tabela_nav(rank_view(rt, total, curto=True, com_fundo=True), [{"v": "cra", "id": c} if len(str(c)) > 3 else None for c in rt["Codigo"]],
-                           f"rk_{titulo}_{idx_r}", column_config=RANK_CFG(total, max(1, base["Volume"].max()), idx=idx_r), height=38 + 35 * len(rt))
-        fonte()
-
-        sc = base.copy()
-        sc["mi"] = sc["Volume"] / 1e6
-        k_top = 5 if COMPACTO else 10
-        top = set(sc.nlargest(k_top, "Volume")["Chave"])
-        acima = int((sc[sc["Chave"].isin(top)]["Taxa"] > sc["Taxa"].median()).sum())
-        legenda_fig(3, f"{acima} das {min(k_top, len(sc))} maiores operações pagam acima da mediana em {idx_r}",
-                    f"Volume e taxa das operações; as {k_top} maiores por volume estão identificadas. Linha tracejada: mediana da taxa")
-        sc["rotulo"] = np.where(sc["Chave"].isin(top), sc["Ativo"].str.replace(r"^(CRA|CRI|CPR-F|CPR|Debênture|FIDC|FIAGRO|CDCA|NC)\s+", "", regex=True), "")
-        fig = px.scatter(sc, x="Taxa", y="mi", size="mi", text="rotulo", color="Instrumento", color_discrete_map=CORES_INSTRUMENTO, size_max=22 if COMPACTO else 40,
-                         custom_data=["Ativo", "Fundos", "Taxa", "mi"])
-        fig.update_traces(textposition="top center", textfont=dict(size=9.5 if COMPACTO else 11, color=INK), marker=dict(opacity=0.8, line=dict(width=0.5, color="white")),
-                          hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Taxa: %{customdata[2]:.2f}%<br>R$ %{customdata[3]:,.1f} mi<extra></extra>")
-        fig.add_vline(x=float(sc["Taxa"].median()), line=dict(color=MUTED, width=1, dash="dash"))
-        fig.update_xaxes(title=f"Taxa ({idx_r}, % a.a.)", ticksuffix="%", showgrid=True, gridcolor="#EEF0F2")
-        fig.update_yaxes(title="Volume (R$ milhões)")
-        mostrar(estilo(fig, 460), sc[["Ativo", "Codigo", "Instrumento", "Fundos", "Taxa", "Volume"]].sort_values("Volume", ascending=False), "volume_taxa_operacoes")
-        fonte()
-
-    if tem_venc and df["Vencimento"].notna().any():
-        vv = df[df["Vencimento"].notna()].assign(Ano=lambda x: x["Vencimento"].dt.year).groupby(["Ano", "Fundo"], as_index=False)["Valor"].sum()
-        ano_top = vv.groupby("Ano")["Valor"].sum().idxmax()
-        legenda_fig(4, f"{ano_top} concentra os maiores vencimentos", "Vencimentos por ano, R$ milhões")
-        vv["mi"] = vv["Valor"] / 1e6
-        fig = px.bar(vv, x="Ano", y="mi", color="Fundo", color_discrete_map=CORES_FUNDO)
-        fig.update_xaxes(title=None, dtick=1)
-        fig.update_yaxes(title=None)
-        mostrar(estilo(fig, 320), vv[["Ano", "Fundo", "Valor"]], "vencimentos_por_ano")
-        fonte()
-
-# ---------------------------------------------------------------------------
-# Taxas
-# ---------------------------------------------------------------------------
-with t2:
-    idx_ok = [i for i in ["CDI+", "IPCA+", "%CDI", "Pré"] if (df["Indexador"] == i).any() and df.loc[df["Indexador"] == i, "Taxa"].notna().any()]
-    if not idx_ok:
-        st.info("Nenhum ativo com indexador e taxa preenchidos.")
-    else:
-        idx = st.radio("Indexador", idx_ok, horizontal=True, label_visibility="collapsed")
-        d = df[(df["Indexador"] == idx) & df["Taxa"].notna()]
-        st.markdown(f'<p class="note">{len(d)} ativos em {idx}, somando {brl(d["Valor"].sum())}. Média ponderada pelo valor em carteira.</p>', unsafe_allow_html=True)
-
-        c1, c2 = st.columns([1.15, 1], gap="large")
-        with c1:
-            dsp = dispersao(d, "Fundo")
-            f_top = dsp.sort_values("Média ponderada", ascending=False).iloc[0]
-            legenda_fig(5, f"{f_top['Fundo']} tem a maior taxa média: {taxa_txt(f_top['Média ponderada'], idx)}", f"Taxas por fundo em {idx}; cada ponto é um ativo")
-            fig = px.strip(d, x="Taxa", y="Fundo", color="Fundo", color_discrete_map=CORES_FUNDO, custom_data=["Ativo", "Valor"])
-            fig.update_traces(marker=dict(size=10, opacity=0.75, line=dict(width=0.5, color="white")), jitter=0.45,
-                              hovertemplate="%{customdata[0]}<br>%{x:.2f}%<br>R$ %{customdata[1]:,.0f}<extra></extra>")
-            for _, r in dsp.iterrows():
-                fig.add_trace(go.Scatter(x=[r["Média ponderada"]], y=[r["Fundo"]], mode="markers", showlegend=False,
-                                         marker=dict(symbol="line-ns", size=26, line=dict(width=3, color=INK)),
-                                         hovertemplate=f"Média ponderada: {num_br(r['Média ponderada'], 2)}%<extra></extra>"))
-            fig.update_xaxes(title=f"Taxa ({idx}, % a.a.)", ticksuffix="%", showgrid=True, gridcolor="#EEF0F2")
-            fig.update_yaxes(title=None, showgrid=False)
-            mostrar(estilo(fig, max(260, 90 + 70 * d["Fundo"].nunique()), legenda=False), d[["Fundo", "Ativo", "Codigo", "Taxa", "Valor"]], f"taxas_por_fundo_{norm(idx)}")
-            st.markdown('<div class="src">Traço preto: média ponderada do fundo. Fonte: carteiras informadas nos relatórios de gestão.</div>', unsafe_allow_html=True)
-        with c2:
-            lo, hi = np.floor(d["Taxa"].min() * 2) / 2, np.ceil(d["Taxa"].max() * 2) / 2 + 0.5
-            faixas = pd.cut(d["Taxa"], bins=np.arange(lo, hi + 0.01, 0.5), right=False)
-            hf = d.groupby(faixas, observed=True)["Valor"].sum().reset_index()
-            hf["centro"] = hf["Taxa"].map(lambda b: (b.left + b.right) / 2)
-            hf["faixa"] = hf["Taxa"].map(lambda b: f"{num_br(b.left, 1)}% a {num_br(b.right, 1)}%")
-            hf["mi"] = hf["Valor"] / 1e6
-            legenda_fig(6, "O maior volume está entre " + hf.loc[hf["Valor"].idxmax(), "faixa"].replace("% a ", "% e "), f"Volume por faixa de taxa, R$ milhões por faixa de 0,5 ponto, {idx}")
-            fig = px.bar(hf, x="centro", y="mi", color_discrete_sequence=[CORES_INDEXADOR.get(idx, MID)], text=hf["mi"].map(lambda v: num_br(v, 0)), custom_data=["faixa"])
-            fig.update_traces(width=0.42, textposition="outside", cliponaxis=False, hovertemplate="%{customdata[0]}<br>R$ %{y:,.1f} mi<extra></extra>")
-            fig.update_xaxes(title=f"Taxa ({idx}, % a.a.)", tickmode="linear", dtick=1 if COMPACTO else 0.5, ticksuffix="%", tickformat=".0f" if COMPACTO else ".1f")
-            fig.update_yaxes(title=None, showticklabels=False, showgrid=False)
-            mostrar(estilo(fig, 320, legenda=False), hf[["faixa", "Valor"]].rename(columns={"faixa": "Faixa de taxa"}), f"volume_por_faixa_{norm(idx)}")
-            fonte()
-
-        st.markdown('<div class="h2">Dispersão das taxas, por indexador</div>', unsafe_allow_html=True)
-        st.markdown('<p class="note">Cada indexador tem sua própria tabela: spread sobre o CDI, juro real sobre o IPCA, percentual do CDI e taxa prefixada '
-                    'não são comparáveis entre si. Médias ponderadas pelo valor em carteira.</p>', unsafe_allow_html=True)
-        grupos = ["Fundo", "Instrumento"] + (["Segmento"] if tem_seg else [])
-        por = st.radio("Agrupar por", grupos, horizontal=True)
-        UNID = {"CDI+": ("Spread sobre o CDI", "CDI + %"), "IPCA+": ("Juro real sobre o IPCA", "IPCA + %"),
-                "%CDI": ("Percentual do CDI", "% do CDI"), "Pré": ("Taxa prefixada", "% a.a.")}
-        for ix in idx_ok:
-            di = df[(df["Indexador"] == ix) & df["Taxa"].notna()]
-            if di.empty:
-                continue
-            nome, un = UNID.get(ix, (ix, "%"))
-            st.markdown(f'<div class="figt" style="margin-top:16px">{ix}: {nome.lower()}</div>'
-                        f'<div class="figs">{len(di)} ativos, {brl(di["Valor"].sum())} em carteira. Valores em {un} ao ano</div>', unsafe_allow_html=True)
-            tb = dispersao(di, por)
-            tb["Volume"] = tb["Volume"] / 1e3
-            tb = tb.round({"Volume": 0, "Mínimo": 2, "Média ponderada": 2, "Mediana": 2, "Máximo": 2})
-            if COMPACTO:
-                tb = tb[[por, "Ativos", "Média ponderada", "Mediana"]]
-            tabela(tb, column_config={
-                "Volume": st.column_config.NumberColumn("Volume (R$ mil)", format="localized"),
-                "Mínimo": st.column_config.NumberColumn(f"Mínimo ({un})", format="localized"),
-                "Média ponderada": st.column_config.NumberColumn(f"Média ponderada ({un})", format="localized"),
-                "Mediana": st.column_config.NumberColumn(f"Mediana ({un})", format="localized"),
-                "Máximo": st.column_config.NumberColumn(f"Máximo ({un})", format="localized"),
-            })
-        fonte()
-
-        if d["Duration"].notna().any() or d["Vencimento"].notna().any():
-            legenda_fig(7, "Taxa por prazo", "Cada ponto é um ativo")
-            dd = d.copy()
-            dd["Prazo (anos)"] = dd["Duration"].where(dd["Duration"].notna(), (dd["Vencimento"] - pd.Timestamp.today()).dt.days / 365.25)
-            fig = px.scatter(dd, x="Prazo (anos)", y="Taxa", size="Valor", color="Fundo", color_discrete_map=CORES_FUNDO, hover_name="Ativo", size_max=34)
-            fig.update_yaxes(title=f"Taxa ({idx}, % a.a.)", ticksuffix="%")
-            mostrar(estilo(fig, 380), dd[["Fundo", "Ativo", "Prazo (anos)", "Taxa", "Valor"]], f"taxa_por_prazo_{norm(idx)}")
-            fonte()
-
-# ---------------------------------------------------------------------------
-# Concentração
-# ---------------------------------------------------------------------------
-with t3:
-    c1, c2 = st.columns([1.2, 1], gap="large")
-    with c1:
-        td = df.groupby("Devedor").agg(Valor=("Valor", "sum"), Fundos=("Fundo", "nunique")).sort_values("Valor", ascending=False).head(10 if COMPACTO else 15).reset_index()
-        td["mi"] = td["Valor"] / 1e6
-        legenda_fig(8, f"{td.loc[0, 'Devedor']} é o maior devedor, com {num_br(td.loc[0, 'Valor'] / total * 100, 1)}% do volume",
-                    "Maiores devedores, soma de todas as séries e fundos filtrados, R$ milhões")
-        td["rot"] = td.apply(lambda r: f"{num_br(r['Valor'] / total * 100, 1)}%" if COMPACTO else f"{num_br(r['mi'], 1)}  ({num_br(r['Valor'] / total * 100, 1)}%)", axis=1)
-        td["cor"] = np.where(td["Fundos"] > 1, "Em mais de um fundo", "Em um fundo")
-        fig = px.bar(td.iloc[::-1], x="mi", y="Devedor", orientation="h", text="rot", color="cor",
-                     color_discrete_map={"Em um fundo": MID, "Em mais de um fundo": GREEN})
-        fig.update_traces(textposition="outside", cliponaxis=False, hovertemplate="%{y}<br>R$ %{x:,.1f} mi<extra></extra>")
-        fig.update_xaxes(title=None, showticklabels=False, range=[0, td["mi"].max() * 1.35])
-        fig.update_yaxes(title=None, showgrid=False, categoryorder="total ascending")
-        mostrar(estilo(fig, 520), td[["Devedor", "Valor", "Fundos"]].rename(columns={"Fundos": "Nº de fundos"}), "maiores_devedores")
-        fonte()
-    with c2:
-        cum = (por_dev.cumsum() / total * 100).reset_index(drop=True)
-        cc = pd.DataFrame({"Devedores": np.arange(1, len(cum) + 1), "Acumulado": cum.values})
-        legenda_fig(9, f"Os 10 maiores devedores somam {num_br(top10, 0)}% do volume", "Curva de concentração: volume acumulado, do maior devedor para o menor")
-        fig = px.area(cc, x="Devedores", y="Acumulado", color_discrete_sequence=[GREEN])
-        fig.update_traces(line=dict(width=2), fillcolor="rgba(22,24,27,0.07)", hovertemplate="%{x} devedores: %{y:.1f}%<extra></extra>")
-        for k in [5, 10]:
-            if k <= len(cc):
-                v = cc.loc[k - 1, "Acumulado"]
-                fig.add_annotation(x=k, y=v, text=f"{k} maiores: {num_br(v, 0)}%", showarrow=True, arrowhead=0, ax=40, ay=30, font=dict(size=12, color=INK))
-        fig.update_yaxes(title=None, ticksuffix="%", range=[0, 102])
-        fig.update_xaxes(title="Número de devedores")
-        mostrar(estilo(fig, 520, legenda=False), cc.round({"Acumulado": 2}).rename(columns={"Acumulado": "% acumulado do volume"}), "curva_concentracao")
-        fonte()
-
-    st.markdown('<div class="h2">Mesmo devedor em fundos diferentes</div>', unsafe_allow_html=True)
-    mult = df.groupby("Devedor").filter(lambda x: x["Fundo"].nunique() > 1)
-    if mult.empty:
-        st.markdown('<p class="note">Nenhum devedor aparece em mais de um dos fundos filtrados.</p>', unsafe_allow_html=True)
-    else:
-        linhas = []
-        for dev, x in mult.groupby("Devedor"):
-            xc = x[x["Indexador"] == "CDI+"]
-            cods = sorted(c for c in x["Codigo"].astype(str).unique() if c and c.lower() not in ("nan", "none", "-"))
-            linhas.append({"Devedor": dev, "Códigos": ", ".join(cods) if cods else "—", "Fundos": ", ".join(sorted(x["Fundo"].unique())), "Valor total": x["Valor"].sum(),
-                           "Taxa mínima (CDI+)": xc["Taxa"].min() if len(xc) else np.nan, "Taxa máxima (CDI+)": xc["Taxa"].max() if len(xc) else np.nan,
-                           "Diferença (bps)": (xc["Taxa"].max() - xc["Taxa"].min()) * 100 if len(xc) else np.nan})
-        tm_ = pd.DataFrame(linhas).sort_values("Valor total", ascending=False)
-        tm_["Nº de fundos"] = tm_["Fundos"].str.count(",") + 1
-        tm_["Valor total"] = tm_["Valor total"] / 1e3
-        tm_ = tm_.astype({"Taxa mínima (CDI+)": float, "Taxa máxima (CDI+)": float, "Diferença (bps)": float}).round({"Valor total": 0, "Taxa mínima (CDI+)": 2, "Taxa máxima (CDI+)": 2, "Diferença (bps)": 0})
-        if COMPACTO:
-            tm_ = tm_[["Devedor", "Códigos", "Nº de fundos", "Diferença (bps)"]]
-        else:
-            tm_ = tm_.drop(columns=["Nº de fundos"])
-        tabela(tm_, column_config={
-            "Valor total": st.column_config.NumberColumn("Valor total (R$ mil)", format="localized"),
-            "Taxa mínima (CDI+)": st.column_config.NumberColumn("Taxa mínima (CDI + %)", format="localized"),
-            "Taxa máxima (CDI+)": st.column_config.NumberColumn("Taxa máxima (CDI + %)", format="localized"),
-            "Diferença (bps)": st.column_config.NumberColumn(format="localized"),
-        })
-        st.markdown('<p class="note">Diferenças de taxa para o mesmo devedor costumam refletir séries, datas de aquisição ou garantias diferentes. Vale olhar caso a caso.</p>', unsafe_allow_html=True)
-
-# ---------------------------------------------------------------------------
-# Fundos (comparação, patrimônio líquido e gestoras)
-# ---------------------------------------------------------------------------
-with t4:
-    tem_pl = bool(PL_FUNDO)
-    tem_gestora = any(GESTORA.get(f) for f in df["Fundo"].unique())
-    linhas = []
-    for f, x in df.groupby("Fundo"):
-        dv = x.groupby("Devedor")["Valor"].sum().sort_values(ascending=False)
-        tot = x["Valor"].sum()
-        xc = x[x["Indexador"] == "CDI+"]
-        pl_f = PL_FUNDO.get(f)
-        linhas.append({"Fundo": f, "Gestora": GESTORA.get(f, ""), "Data-base": BASE.get(f, "") or (x["Mes"].iloc[0] if x["Mes"].iloc[0] else ""),
-                       "PL": pl_f if pl_f else np.nan, "Volume": tot, "% do PL em crédito": tot / pl_f * 100 if pl_f else np.nan,
-                       "Ativos": len(x), "Devedores": len(dv), "Taxa média CDI+": media_pond(xc),
-                       "Mediana CDI+": xc["Taxa"].median() if len(xc) else np.nan, "Maior devedor": dv.index[0],
-                       "Maior devedor (%)": dv.iloc[0] / tot * 100, "5 maiores (%)": dv.head(5).sum() / tot * 100, "HHI": hhi(dv),
-                       "% em CRA": x.loc[x["Instrumento"] == "CRA", "Valor"].sum() / tot * 100,
-                       "% em CPR-F": x.loc[x["Instrumento"] == "CPR-F", "Valor"].sum() / tot * 100})
-    cf = pd.DataFrame(linhas).astype({"PL": float, "% do PL em crédito": float, "Taxa média CDI+": float, "Mediana CDI+": float})
-    cf = cf.sort_values("Volume", ascending=False).reset_index(drop=True)
-    vol_tot = cf["Volume"].sum()
-    cf["% do volume"] = cf["Volume"] / vol_tot * 100
-
-    # indicadores: PL e gestoras só aparecem quando informados na aba Fundos
-    pl_sum = cf["PL"].sum() if tem_pl else None
-    kp = [("Volume em carteira", brl(vol_tot), f"{len(cf)} fundo(s)"),
-          ("Maior carteira", cf.loc[0, "Fundo"], f"{brl(cf.loc[0, 'Volume'])}, {num_br(cf.loc[0, '% do volume'], 0)}% do volume"),
-          ("5 maiores carteiras", f"{num_br(cf['Volume'].head(5).sum() / vol_tot * 100, 0)}%", "do volume filtrado"),
-          ("PL somado", brl(pl_sum) if tem_pl else "—", "dos fundos com PL informado" if tem_pl else "a preencher na aba Fundos"),
-          ("% do PL em crédito", f"{num_br(cf.loc[cf['PL'].notna(), 'Volume'].sum() / pl_sum * 100, 0)}%" if tem_pl and pl_sum else "—",
-           "volume em carteira ÷ PL" if tem_pl else "depende do PL"),
-          ("Gestoras", str(len({g for g in cf["Gestora"] if g})) if tem_gestora else "—", "na base filtrada" if tem_gestora else "a preencher na aba Fundos")]
-    st.markdown('<div class="kpis">' + "".join(f'<div class="kpi"><div class="l">{l}</div><div class="v">{v}</div><div class="n">{n}</div></div>' for l, v, n in kp) + "</div>",
-                unsafe_allow_html=True)
-    if not tem_pl:
-        st.markdown('<p class="note">Patrimônio líquido, gestora e data-base ficam em branco até serem preenchidos na planilha, '
-                    'numa aba chamada <b>Fundos</b>. Veja como em "Como enriquecer a planilha", na barra lateral.</p>', unsafe_allow_html=True)
-
-    cA, cB = st.columns([1, 2], vertical_alignment="bottom")
-    opcoes = ["Por fundo", "Por gestora"] if tem_gestora else ["Por fundo"]
-    visao = cA.radio("Agrupar", opcoes, horizontal=True, label_visibility="collapsed", key="f_visao")
-    qf = norm(cB.text_input("Filtrar fundo ou gestora", placeholder="Filtrar fundo ou gestora", label_visibility="collapsed", key="f_q"))
-
-    if visao == "Por fundo":
-        tv = cf if not qf else cf[cf["Fundo"].map(norm).str.contains(qf) | cf["Gestora"].map(norm).str.contains(qf)]
-        st.markdown(f'<div class="sumline">{len(tv)} fundo(s) · {brl(tv["Volume"].sum())} em carteira</div>', unsafe_allow_html=True)
-        tv_v = tv.copy()
-        tv_v["PL"] = (tv_v["PL"] / 1e3).round(0)
-        tv_v["Volume"] = (tv_v["Volume"] / 1e3).round(0)
-        tv_v = tv_v.round({"% do volume": 1, "% do PL em crédito": 1, "Taxa média CDI+": 2, "Mediana CDI+": 2, "Maior devedor (%)": 1, "5 maiores (%)": 1, "HHI": 0, "% em CRA": 0, "% em CPR-F": 0})
-        tv_v["Gestora"] = tv_v["Gestora"].replace("", "—")
-        tv_v["Data-base"] = tv_v["Data-base"].replace("", "—")
-        if COMPACTO:
-            cols = ["Fundo", "Volume", "Taxa média CDI+", "5 maiores (%)"]
-        else:
-            cols = ["Fundo", "Gestora", "Data-base", "PL", "Volume", "% do volume", "% do PL em crédito", "Ativos", "Devedores",
-                    "Taxa média CDI+", "Mediana CDI+", "Maior devedor", "Maior devedor (%)", "5 maiores (%)", "HHI", "% em CRA", "% em CPR-F"]
-        cfg = {"PL": st.column_config.NumberColumn("PL (R$ mil)", format="localized", help="Preenchido pela aba Fundos da planilha."),
-               "Volume": st.column_config.NumberColumn("Volume em carteira (R$ mil)", format="localized"),
-               "% do volume": st.column_config.NumberColumn(format="%.1f%%"),
-               "% do PL em crédito": st.column_config.NumberColumn(format="%.1f%%", help="Volume em carteira dividido pelo PL."),
-               "Taxa média CDI+": st.column_config.NumberColumn("Taxa média (CDI + %)", format="localized"),
-               "Mediana CDI+": st.column_config.NumberColumn("Mediana (CDI + %)", format="localized"),
-               "Maior devedor (%)": st.column_config.NumberColumn(format="%.1f%%"),
-               "5 maiores (%)": st.column_config.NumberColumn("5 maiores devedores", format="%.1f%%"),
-               "HHI": st.column_config.NumberColumn("HHI", format="localized", help="Índice Herfindahl-Hirschman por devedor: acima de 1.500 indica concentração moderada; acima de 2.500, alta."),
-               "% em CRA": st.column_config.NumberColumn(format="%.0f%%"), "% em CPR-F": st.column_config.NumberColumn(format="%.0f%%")}
-        sel = None
-        try:
-            ev = st.dataframe(tv_v[cols], hide_index=True, width="stretch", column_config=cfg, on_select="rerun",
-                              selection_mode="single-row", key="f_tab", height=min(38 + 35 * len(tv_v), 560))
-            linhas_sel = ev.selection.rows if ev and ev.selection else []
-            sel = tv_v.iloc[linhas_sel[0]]["Fundo"] if linhas_sel else None
-        except TypeError:
-            tabela(tv_v[cols], column_config=cfg)
-        st.markdown('<div class="src">Clique numa linha para ver a carteira do fundo. Clique no nome de uma coluna para ordenar.</div>', unsafe_allow_html=True)
-        if sel:
-            cx = df[df["Fundo"] == sel].sort_values("Valor", ascending=False).copy()
-            sub = f'{len(cx)} ativos, {brl(cx["Valor"].sum())} em carteira' + (f', {num_br(cx["Valor"].sum() / PL_FUNDO[sel] * 100, 1)}% do PL' if PL_FUNDO.get(sel) else "")
-            st.markdown(f'<div class="figt" style="margin-top:18px">Carteira do {sel}</div><div class="figs">{sub}</div>', unsafe_allow_html=True)
-            cx["Taxa"] = [taxa_txt(t, i) for t, i in zip(cx["Taxa"], cx["Indexador"])]
-            cx["% da carteira"] = (cx["Valor"] / cx["Valor"].sum() * 100).round(2)
-            cx["Valor"] = (cx["Valor"] / 1e3).round(0)
-            tabela(cx[["Ativo", "Codigo", "Instrumento", "Taxa", "Valor", "% da carteira"]], column_config={
-                "Codigo": st.column_config.TextColumn("Código"), "Valor": st.column_config.NumberColumn("Valor (R$ mil)", format="localized"),
-                "% da carteira": st.column_config.NumberColumn(format="%.2f%%")})
-    else:
-        gg = cf[cf["Gestora"] != ""].groupby("Gestora").agg(Fundos=("Fundo", "count"), Lista=("Fundo", lambda v: ", ".join(v)),
-                                                             PL=("PL", "sum"), Volume=("Volume", "sum"), Ativos=("Ativos", "sum")).reset_index()
-        gg["% do volume"] = gg["Volume"] / vol_tot * 100
-        gg = gg.sort_values("Volume", ascending=False)
-        if qf:
-            gg = gg[gg["Gestora"].map(norm).str.contains(qf) | gg["Lista"].map(norm).str.contains(qf)]
-        st.markdown(f'<div class="sumline">{len(gg)} gestora(s) · {brl(gg["Volume"].sum())} em carteira</div>', unsafe_allow_html=True)
-        gg["PL"] = (gg["PL"].replace(0, np.nan) / 1e3).round(0)
-        gg["Volume"] = (gg["Volume"] / 1e3).round(0)
-        gg = gg.round({"% do volume": 1})
-        cols = ["Gestora", "Fundos", "Volume"] if COMPACTO else ["Gestora", "Fundos", "Lista", "PL", "Volume", "% do volume", "Ativos"]
-        tabela(gg[cols], column_config={"Lista": st.column_config.TextColumn("Fundos da gestora"),
-                                        "PL": st.column_config.NumberColumn("PL (R$ mil)", format="localized"),
-                                        "Volume": st.column_config.NumberColumn("Volume em carteira (R$ mil)", format="localized"),
-                                        "% do volume": st.column_config.NumberColumn(format="%.1f%%")})
-
-    if tem_pl and cf["PL"].notna().any():
-        gp = cf[cf["PL"].notna()].sort_values("PL", ascending=False).head(10 if COMPACTO else 15).copy()
-        gp["mi"] = gp["PL"] / 1e6
-        legenda_fig(11, f"{gp.iloc[0]['Fundo']} tem o maior patrimônio líquido: {brl(gp.iloc[0]['PL'])}", "Patrimônio líquido por fundo, R$ milhões")
-        fig = px.bar(gp, x="mi", y="Fundo", orientation="h", color="Fundo", color_discrete_map=CORES_FUNDO,
-                     text=gp["mi"].map(lambda v: num_br(v, 0)))
-        fig.update_traces(textposition="outside", cliponaxis=False, hovertemplate="%{y}<br>R$ %{x:,.0f} mi<extra></extra>")
-        fig.update_xaxes(title=None, showticklabels=False, range=[0, gp["mi"].max() * 1.3])
-        fig.update_yaxes(title=None, showgrid=False, categoryorder="total ascending")
-        mostrar(estilo(fig, max(240, 60 + 34 * len(gp)), legenda=False), gp[["Fundo", "Gestora", "Data-base", "PL"]], "patrimonio_liquido")
-        fonte("aba Fundos da planilha.")
-
-    if len(cf) > 1 and cf["Taxa média CDI+"].notna().any():
-        f_tx = cf.sort_values("Taxa média CDI+", ascending=False).iloc[0]
-        f_cc = cf.sort_values("5 maiores (%)", ascending=False).iloc[0]
-        legenda_fig(10, f"{f_tx['Fundo']} paga a maior taxa média e é o mais concentrado" if f_tx["Fundo"] == f_cc["Fundo"]
-                    else f"{f_tx['Fundo']} paga a maior taxa média; {f_cc['Fundo']} é o mais concentrado",
-                    "Taxa média em CDI+ contra a participação dos 5 maiores devedores; tamanho pelo volume em carteira")
-        fig = px.scatter(cf, x="5 maiores (%)", y="Taxa média CDI+", size="Volume", text="Fundo", color="Fundo", color_discrete_map=CORES_FUNDO, size_max=30 if COMPACTO else 60)
-        fig.update_traces(textposition="top center", hovertemplate="%{text}<br>5 maiores: %{x:.1f}%<br>CDI + %{y:.2f}%<extra></extra>")
-        fig.update_xaxes(title="Participação dos 5 maiores devedores", ticksuffix="%", showgrid=True, gridcolor="#EEF0F2")
-        fig.update_yaxes(title="Taxa média (CDI + % a.a.)", ticksuffix="%")
-        mostrar(estilo(fig, 420, legenda=False), cf[["Fundo", "Volume", "Taxa média CDI+", "5 maiores (%)"]], "taxa_e_concentracao")
-        fonte()
-
-# ---------------------------------------------------------------------------
-# Pesquisa de operações (mesmo modelo de "operação" dos rankings)
-# ---------------------------------------------------------------------------
-def _sugerir(v):
-    st.session_state["busca_ativo"] = v
-
-
-with tpq:
-    st.markdown('<p class="note">Busque por código ou pelo nome do devedor. Cada resultado é uma operação, como nos rankings: '
-                'o mesmo ativo reunido em todos os fundos filtrados que o detêm.</p>', unsafe_allow_html=True)
-    q = st.text_input("Pesquisar", placeholder="Ex.: nome do devedor ou código do ativo", key="busca_ativo", label_visibility="collapsed")
-    ops_all = operacoes(df)
-    # exemplos tirados da própria base: operações presentes em mais fundos
-    sug = ops_all[ops_all["Nº fundos"] > 1].sort_values(["Nº fundos", "Volume"], ascending=False)["Devedor"].drop_duplicates().head(4 if COMPACTO else 6).tolist()
-    if sug:
-        cs = st.columns(len(sug) + 1)
-        cs[0].markdown('<div class="sumline" style="margin-top:8px">Em mais fundos:</div>', unsafe_allow_html=True)
-        for c, v in zip(cs[1:], sug):
-            try:
-                c.button(v, key=f"sug_{norm(v)}", on_click=_sugerir, args=(v,), width="stretch")
-            except TypeError:
-                c.button(v, key=f"sug_{norm(v)}", on_click=_sugerir, args=(v,))
-
-    qn = norm(q.strip())
-    if len(qn) < 2:
-        st.markdown('<p class="note">Digite pelo menos 2 caracteres.</p>', unsafe_allow_html=True)
-    else:
-        x = df.copy()
-        x["Chave"] = np.where(x["Codigo"].astype(str).str.len() > 3, x["Codigo"].astype(str).str.upper(), x["Ativo"].map(norm))
-        achou = x["Ativo"].map(norm).str.contains(qn, regex=False) | x["Devedor"].map(norm).str.contains(qn, regex=False) | x["Codigo"].map(norm).str.contains(qn, regex=False)
-        chaves = set(x.loc[achou, "Chave"])
-        res = ops_all[ops_all["Chave"].isin(chaves)].sort_values(["Nº fundos", "Volume"], ascending=False)
-        if res.empty:
-            st.markdown(f'<p class="note">Nenhuma operação encontrada para “{q.strip()}” nos fundos filtrados.</p>', unsafe_allow_html=True)
-        else:
-            linhas_q = x[x["Chave"].isin(chaves)]
-            st.markdown(f'<div class="sumline">{len(res)} operação(ões) · em {linhas_q["Fundo"].nunique()} fundo(s) · {brl(res["Volume"].sum())} somados</div>', unsafe_allow_html=True)
-            limite = 20
-            for _, op in res.head(limite).iterrows():
-                a = linhas_q[linhas_q["Chave"] == op["Chave"]].sort_values("Valor", ascending=False)
-                nomes = list(dict.fromkeys(a["Ativo"]))
-                nf = int(op["Nº fundos"])
-                badges = [f'<span class="bdg">{op["Indexador"]}</span>', f'<span class="bdg">{op["Instrumento"]}</span>',
-                          f'<span class="bdg">{nf} fundo{"s" if nf > 1 else ""}</span>',
-                          f'<span class="bdg">{taxa_txt(op["Taxa"], op["Indexador"])} média</span>' if pd.notna(op["Taxa"]) else ""]
-                tx = a.loc[a["Indexador"] == op["Indexador"], "Taxa"].dropna()
-                if nf > 1 and len(tx) > 1:
-                    bps = (tx.max() - tx.min()) * 100
-                    cls = "hi" if bps >= 200 else ("md" if bps >= 50 else "lo")
-                    badges.append(f'<span class="bdg {cls}">{num_br(bps, 0)} bps entre fundos</span>')
-                with st.container(border=True):
-                    st.markdown(f'<div class="sc-id">{op["Codigo"] if len(str(op["Codigo"])) > 3 else "Sem código na planilha"}</div>'
-                                f'<div class="sc-d">{nomes[0]}</div>'
-                                + (f'<div class="sc-alias">Também na planilha como: {", ".join(nomes[1:])}</div>' if len(nomes) > 1 else "")
-                                + f'<div class="sc-meta">{"".join(badges)}</div>'
-                                + (f'<div class="sumline"><a href="{link(v="cra", id=op["Codigo"])}" target="_self">Abrir ficha da operação ›</a>&nbsp;&nbsp; '
-                                   f'<a href="{link(v="devedor", d=op["Devedor"])}" target="_self">Ver devedor ›</a></div>' if len(str(op["Codigo"])) > 3 else ""),
-                                unsafe_allow_html=True)
-                    tb = pd.DataFrame({"Fundo": a["Fundo"].values})
-                    if any(GESTORA.get(f) for f in a["Fundo"]):
-                        tb["Gestora"] = [GESTORA.get(f, "") or "—" for f in a["Fundo"]]
-                    tb["Taxa"] = [taxa_txt(t, i) for t, i in zip(a["Taxa"], a["Indexador"])]
-                    if a["Vencimento"].notna().any():
-                        tb["Vencimento"] = a["Vencimento"].dt.strftime("%d/%m/%Y").fillna("—").values
-                    tb["Valor"] = (a["Valor"] / 1e3).round(0).values
-                    tb["% da carteira do fundo"] = [round(v / df.loc[df["Fundo"] == f, "Valor"].sum() * 100, 2) for v, f in zip(a["Valor"], a["Fundo"])]
-                    pct_pl = [(p if pd.notna(p) else (v / PL_FUNDO[f] * 100 if PL_FUNDO.get(f) else np.nan)) for p, v, f in zip(a["PctPL"], a["Valor"], a["Fundo"])]
-                    if any(pd.notna(p) for p in pct_pl):
-                        tb["% do PL"] = np.round(pct_pl, 2)
-                    if a["Mes"].astype(str).str.len().gt(0).any():
-                        tb["Mês"] = a["Mes"].values
-                    if COMPACTO:
-                        tb = tb[["Fundo", "Taxa", "Valor"]]
-                    tabela(tb, column_config={"Valor": st.column_config.NumberColumn("Valor (R$ mil)", format="localized"),
-                                              "% da carteira do fundo": st.column_config.NumberColumn(format="%.2f%%"),
-                                              "% do PL": st.column_config.NumberColumn(format="%.2f%%")})
-            if len(res) > limite:
-                st.markdown(f'<p class="note">Mostrando as {limite} maiores de {len(res)} operações. Refine a busca para ver as demais.</p>', unsafe_allow_html=True)
-            st.markdown('<div class="src">Diferença de taxa entre fundos, no mesmo indexador: 200 bps ou mais em vermelho, de 50 a 199 bps em amarelo, abaixo de 50 bps em verde. '
-                        'Fonte: carteiras informadas nos relatórios de gestão dos fundos.</div>', unsafe_allow_html=True)
-
-# ---------------------------------------------------------------------------
-# Carteira
-# ---------------------------------------------------------------------------
-with t5:
-    cart = df.copy()
-    cart["% do fundo"] = (cart["Valor"] / cart.groupby("Fundo")["Valor"].transform("sum") * 100).round(2)
-    cart["Valor"] = cart["Valor"].round(2)
-    cart["Taxa"] = [taxa_txt(t, i) for t, i in zip(cart["Taxa"], cart["Indexador"])]
-    cols = ["Fundo", "Ativo", "Devedor", "Codigo", "Instrumento", "Valor", "% do fundo", "Indexador", "Taxa"]
-    cols += [c for c in ["Segmento", "Vencimento", "Duration", "Rating"] if (cart[c].astype(str).str.strip().replace({"NaT": "", "nan": ""}) != "").any()]
-    cart = cart.sort_values(["Fundo", "Valor"], ascending=[True, False])
-    cart["Valor"] = (cart["Valor"] / 1e3).round(0)
-    if COMPACTO:
-        cols = ["Fundo", "Ativo", "Codigo", "Valor", "Taxa"]
-    tabela_nav(cart[cols], [{"v": "cra", "id": c} if len(str(c)) > 3 else None for c in cart["Codigo"]], "carteira", height=460 if COMPACTO else 560, column_config={
-        "Codigo": st.column_config.TextColumn("Código"),
-        "Valor": st.column_config.NumberColumn("Valor (R$ mil)", format="localized"),
-        "% do fundo": st.column_config.NumberColumn("% do fundo", format="%.2f%%"),
-        "Vencimento": st.column_config.DateColumn(format="DD/MM/YYYY"),
-    })
-    exp = df.rename(columns={"Codigo": "codigo_ativo", "Taxa": "taxa_aa"}).copy()
-    exp.columns = [norm(c) if c not in ("codigo_ativo", "taxa_aa") else c for c in exp.columns]
-    c1, c2 = st.columns([1, 3])
-    c1.download_button("Exportar CSV (pt-BR)", exp.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
-                       file_name="carteiras_filtradas.csv", mime="text/csv", type="primary")
-    c2.markdown('<p class="note">Exporta o que está filtrado, com separador ponto e vírgula e vírgula decimal, pronto para o Excel em português.</p>', unsafe_allow_html=True)
+    // KPIs
+    const cdi = rows.filter(r => r.Indexador === "CDI+");
+    const ipca = rows.filter(r => r.Indexador === "IPCA+");
+    const devMap = new Map();
+    for (const r of rows) devMap.set(r.Devedor, (devMap.get(r.Devedor) || 0) + Number(r.Valor));
+    const devsSorted = [...devMap.entries()].sort((a, b) => b[1] - a[1]);
+    const top10 = total ? devsSorted.slice(0, 10).reduce((s, x) => s + x[1], 0) / total * 100 : 0;
+    const maiorDev = devsSorted[0] ? `${devsSorted[0][0]} (${numBr(devsSorted[0][1] / total * 100, 1)}%)` : "—";
+
+    const fundoDevedores = new Map();
+    for (const r of rows) {
+      if (!fundoDevedores.has(r.Devedor)) fundoDevedores.set(r.Devedor, new Set());
+      fundoDevedores.get(r.Devedor).add(r.Fundo);
+    }
+    const nCruz = [...fundoDevedores.values()].filter(s => s.size > 1).length;
+
+    document.getElementById("kpis").innerHTML = [
+      ["Volume em carteira", brl(total), `${new Set(rows.map(r => r.Fundo)).size} fundo(s)`],
+      ["Ativos", String(rows.length), `${devsSorted.length} devedores`],
+      ["Taxa média CDI+", taxaTxt(mediaPond(cdi), "CDI+"), `${cdi.length} ativos`],
+      ["Taxa média IPCA+", taxaTxt(mediaPond(ipca), "IPCA+"), `${ipca.length} ativos`],
+      ["10 maiores devedores", `${numBr(top10, 1)}%`, `Líder: ${maiorDev}`],
+      ["Devedores cruzados", String(nCruz), "em mais de um fundo"]
+    ].map(([l, v, n]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join("");
+
+    document.getElementById("lead").textContent =
+      `Os ${new Set(rows.map(r => r.Fundo)).size} fundo(s) filtrados somam ${brl(total)} em ${rows.length} posições de ${devsSorted.length} devedores. ` +
+      (cdi.length ? `Em CDI+, a taxa média ponderada é ${taxaTxt(mediaPond(cdi), "CDI+")}. ` : "") +
+      `${nCruz} devedor(es) aparecem em mais de um fundo.`;
+
+    renderVisao(rows, total);
+    renderTaxas(rows);
+    renderConcentracao(rows, total, devsSorted, top10);
+    renderFundos(rows, total);
+    renderPesquisa(rows);
+    renderCarteiraCompleta(rows, total);
+  }
+
+  function svgBarH(containerId, items, colorFn) {
+    const el = document.getElementById(containerId);
+    if (!items.length) { el.innerHTML = `<div class="note">Sem dados para o filtro atual.</div>`; return; }
+    const maxVal = Math.max(...items.map(i => i.value), 1);
+    const rowH = 34;
+    const h = items.length * rowH + 16;
+    const labelW = 140;
+    const rightW = 150;
+    const barMaxW = 360;
+    const svgW = labelW + barMaxW + rightW;
+
+    const rowsSvg = items.map((it, idx) => {
+      const y = idx * rowH + 8;
+      const w = Math.max(2, (it.value / maxVal) * barMaxW);
+      const fill = colorFn(it, idx);
+      return `
+        <text x="0" y="${y + 18}" font-size="12.5" font-weight="600" fill="#16181b">${it.label}</text>
+        <rect x="${labelW}" y="${y + 5}" width="${w}" height="20" rx="3" fill="${fill}" />
+        <text x="${labelW + w + 8}" y="${y + 19}" font-size="12" fill="#4a5057">${it.tag}</text>
+      `;
+    }).join("");
+
+    el.innerHTML = `<svg viewBox="0 0 ${svgW} ${h}" style="width:100%; height:auto; display:block;">${rowsSvg}</svg>`;
+  }
+
+  function renderVisao(rows, total) {
+    const byFundo = new Map();
+    for (const r of rows) byFundo.set(r.Fundo, (byFundo.get(r.Fundo) || 0) + Number(r.Valor));
+    const fSorted = [...byFundo.entries()].sort((a, b) => b[1] - a[1]);
+    const cores = ["#1f4e8c", "#c2410c", "#16181b", "#6b8cc2", "#3f6e5a", "#7d5ba6"];
+    svgBarH(
+      "chart-vol-fundo",
+      fSorted.map(([f, v]) => ({
+        label: f,
+        value: v,
+        tag: `R$ ${numBr(v / 1e6, 1)} mi (${numBr(total ? v / total * 100 : 0, 0)}%)`
+      })),
+      (_, idx) => cores[idx % cores.length]
+    );
+
+    const byInst = new Map();
+    for (const r of rows) byInst.set(r.Instrumento, (byInst.get(r.Instrumento) || 0) + Number(r.Valor));
+    const iSorted = [...byInst.entries()].sort((a, b) => b[1] - a[1]);
+    svgBarH(
+      "chart-comp-inst",
+      iSorted.map(([ins, v]) => ({
+        label: ins,
+        value: v,
+        tag: `R$ ${numBr(v / 1e6, 1)} mi (${numBr(total ? v / total * 100 : 0, 1)}%)`
+      })),
+      () => "#16181b"
+    );
+
+    const ops = getOperacoes(rows);
+    const topVol = [...ops].sort((a, b) => b.volume - a.volume).slice(0, state.topN);
+    document.getElementById("tbl-top-vol").innerHTML = `
+      <table>
+        <thead><tr><th>#</th><th>Operação</th><th>Código</th><th>Fundos</th><th>Indexador</th><th class="num">Taxa méd.</th><th class="num">Volume (R$ mil)</th><th class="num">% Total</th></tr></thead>
+        <tbody>
+          ${topVol.map((o, i) => `
+            <tr class="clickable" data-cod="${o.codigo}">
+              <td>${i + 1}</td>
+              <td><b>${o.ativo}</b></td>
+              <td>${o.codigo}</td>
+              <td>${o.fundos}</td>
+              <td><span class="bdg">${o.indexador}</span></td>
+              <td class="num">${taxaTxt(o.taxa, o.indexador)}</td>
+              <td class="num">${numBr(o.volume / 1e3, 0)}</td>
+              <td class="num">${numBr(total ? o.volume / total * 100 : 0, 2)}%</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+
+    // Pills de indexador para ranking de taxas
+    const idxsDisp = [...new Set(ops.map(o => o.indexador))];
+    if (!idxsDisp.includes(state.idxRank) && idxsDisp.length) state.idxRank = idxsDisp[0];
+    const pillsEl = document.getElementById("idx-rank-pills");
+    pillsEl.innerHTML = idxsDisp.map(ix =>
+      `<button class="btn ${state.idxRank === ix ? "primary" : ""}" data-ix="${ix}">${ix}</button>`
+    ).join("");
+    pillsEl.querySelectorAll("button").forEach(b => {
+      b.onclick = () => { state.idxRank = b.dataset.ix; renderVisao(rows, total); };
+    });
+
+    const baseIdx = ops.filter(o => o.indexador === state.idxRank && o.taxa !== null);
+    const maiores = [...baseIdx].sort((a, b) => b.taxa - a.taxa).slice(0, state.topN);
+    const menores = [...baseIdx].sort((a, b) => a.taxa - b.taxa).slice(0, state.topN);
+
+    document.getElementById("lbl-maior-taxa").textContent = `Maiores taxas em ${state.idxRank}`;
+    document.getElementById("lbl-menor-taxa").textContent = `Menores taxas em ${state.idxRank}`;
+
+    const renderMiniRank = (lista) => `
+      <table>
+        <thead><tr><th>#</th><th>Operação</th><th>Fundo(s)</th><th class="num">Taxa</th><th class="num">R$ mil</th></tr></thead>
+        <tbody>
+          ${lista.map((o, i) => `
+            <tr class="clickable" data-cod="${o.codigo}">
+              <td>${i + 1}</td>
+              <td><b>${o.ativo}</b></td>
+              <td>${o.fundos}</td>
+              <td class="num"><b>${taxaTxt(o.taxa, o.indexador)}</b></td>
+              <td class="num">${numBr(o.volume / 1e3, 0)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+    document.getElementById("tbl-maior-taxa").innerHTML = renderMiniRank(maiores);
+    document.getElementById("tbl-menor-taxa").innerHTML = renderMiniRank(menores);
+
+    document.querySelectorAll("#tab-visao tr.clickable[data-cod]").forEach(tr => {
+      tr.onclick = () => abrirFichaCRA(tr.dataset.cod);
+    });
+
+    // Scatter SVG Volume x Taxa
+    const scEl = document.getElementById("chart-scatter-ops");
+    if (!baseIdx.length) {
+      scEl.innerHTML = `<div class="note">Sem operações com taxa para ${state.idxRank}.</div>`;
+    } else {
+      const taxasSorted = [...baseIdx].map(o => o.taxa).sort((a, b) => a - b);
+      const med = taxasSorted[Math.floor(taxasSorted.length / 2)];
+      const minX = Math.min(...taxasSorted) * 0.9;
+      const maxX = Math.max(...taxasSorted) * 1.1 || 1;
+      const maxY = Math.max(...baseIdx.map(o => o.volume / 1e6), 1);
+      const W = 820, H = 300, padL = 60, padB = 38, padT = 18, padR = 24;
+      const xPos = x => padL + ((x - minX) / (maxX - minX || 1)) * (W - padL - padR);
+      const yPos = y => H - padB - (y / maxY) * (H - padT - padB);
+      const medX = xPos(med);
+
+      const dots = baseIdx.map(o => {
+        const cx = xPos(o.taxa);
+        const cy = yPos(o.volume / 1e6);
+        const r = Math.max(5, Math.min(18, Math.sqrt(o.volume / 1e6) * 1.6));
+        return `<g>
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="#1f4e8c" fill-opacity="0.65" stroke="#ffffff" stroke-width="1" />
+          <text x="${cx}" y="${cy - r - 3}" font-size="10.5" text-anchor="middle" fill="#16181b">${o.devedor}</text>
+        </g>`;
+      }).join("");
+
+      scEl.innerHTML = `
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; display:block;">
+          <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#d5d9df" />
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#d5d9df" />
+          <line x1="${medX}" y1="${padT}" x2="${medX}" y2="${H - padB}" stroke="#6a6f76" stroke-dasharray="4 4" />
+          <text x="${medX + 5}" y="${padT + 12}" font-size="11" fill="#6a6f76">Mediana: ${numBr(med, 2)}%</text>
+          <text x="${padL - 8}" y="${padT + 10}" font-size="11" text-anchor="end" fill="#6a6f76">R$ ${numBr(maxY, 0)} mi</text>
+          <text x="${W / 2}" y="${H - 8}" font-size="11.5" text-anchor="middle" fill="#6a6f76">Taxa (${state.idxRank})</text>
+          ${dots}
+        </svg>
+      `;
+    }
+  }
+
+  function renderTaxas(rows) {
+    const idxs = [...new Set(rows.filter(r => r.Cupom != null).map(r => r.Indexador))];
+    if (!idxs.includes(state.taxasIdx) && idxs.length) state.taxasIdx = idxs[0];
+    const pills = document.getElementById("taxas-idx-pills");
+    pills.innerHTML = idxs.map(ix => `<button class="btn ${state.taxasIdx === ix ? "primary" : ""}" data-tx="${ix}">${ix}</button>`).join("");
+    pills.querySelectorAll("button").forEach(b => { b.onclick = () => { state.taxasIdx = b.dataset.tx; renderTaxas(rows); }; });
+
+    const d = rows.filter(r => r.Indexador === state.taxasIdx && r.Cupom != null);
+    const byF = new Map();
+    for (const r of d) {
+      if (!byF.has(r.Fundo)) byF.set(r.Fundo, []);
+      byF.get(r.Fundo).push(r);
+    }
+    svgBarH(
+      "chart-strip-fundos",
+      [...byF.entries()].map(([f, arr]) => ({
+        label: f,
+        value: mediaPond(arr) || 0,
+        tag: `Média pond.: ${taxaTxt(mediaPond(arr), state.taxasIdx)} (${arr.length} ativos)`
+      })).sort((a, b) => b.value - a.value),
+      () => "#1f4e8c"
+    );
+
+    // Faixas de 0,5 p.p.
+    const bins = new Map();
+    for (const r of d) {
+      const lo = Math.floor(Number(r.Cupom) * 2) / 2;
+      const key = `${numBr(lo, 1)}% a ${numBr(lo + 0.5, 1)}%`;
+      bins.set(key, (bins.get(key) || 0) + Number(r.Valor));
+    }
+    svgBarH(
+      "chart-hist-faixas",
+      [...bins.entries()].map(([faixa, vol]) => ({
+        label: faixa,
+        value: vol,
+        tag: `R$ ${numBr(vol / 1e6, 1)} mi`
+      })),
+      () => "#c2410c"
+    );
+
+    const grupos = ["Fundo", "Instrumento", "Segmento"];
+    const gPills = document.getElementById("disp-group-pills");
+    gPills.innerHTML = grupos.map(g => `<button class="btn ${state.dispGroup === g ? "primary" : ""}" data-grp="${g}">${g}</button>`).join("");
+    gPills.querySelectorAll("button").forEach(b => { b.onclick = () => { state.dispGroup = b.dataset.grp; renderTaxas(rows); }; });
+
+    const grpMap = new Map();
+    for (const r of d) {
+      const k = r[state.dispGroup] || "—";
+      if (!grpMap.has(k)) grpMap.set(k, []);
+      grpMap.get(k).push(r);
+    }
+    const dispRows = [...grpMap.entries()].map(([k, arr]) => {
+      const tx = arr.map(a => Number(a.Cupom)).sort((a, b) => a - b);
+      return {
+        grupo: k,
+        qtd: arr.length,
+        vol: arr.reduce((s, a) => s + Number(a.Valor), 0),
+        min: tx[0],
+        medPond: mediaPond(arr),
+        mediana: tx[Math.floor(tx.length / 2)],
+        max: tx[tx.length - 1]
+      };
+    }).sort((a, b) => b.vol - a.vol);
+
+    document.getElementById("tbl-dispersao").innerHTML = `
+      <table>
+        <thead><tr><th>${state.dispGroup}</th><th class="num">Ativos</th><th class="num">Volume (R$ mil)</th><th class="num">Mínimo</th><th class="num">Média pond.</th><th class="num">Mediana</th><th class="num">Máximo</th></tr></thead>
+        <tbody>
+          ${dispRows.map(r => `
+            <tr>
+              <td><b>${r.grupo}</b></td>
+              <td class="num">${r.qtd}</td>
+              <td class="num">${numBr(r.vol / 1e3, 0)}</td>
+              <td class="num">${numBr(r.min, 2)}%</td>
+              <td class="num"><b>${numBr(r.medPond, 2)}%</b></td>
+              <td class="num">${numBr(r.mediana, 2)}%</td>
+              <td class="num">${numBr(r.max, 2)}%</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderConcentracao(rows, total, devsSorted, top10) {
+    svgBarH(
+      "chart-top-devedores",
+      devsSorted.slice(0, 12).map(([dev, vol]) => ({
+        label: dev,
+        value: vol,
+        tag: `R$ ${numBr(vol / 1e6, 1)} mi (${numBr(total ? vol / total * 100 : 0, 1)}%)`
+      })),
+      () => "#16181b"
+    );
+
+    let acc = 0;
+    const curva = devsSorted.slice(0, 15).map(([dev, vol], idx) => {
+      acc += vol;
+      return {
+        label: `${idx + 1}º ${dev}`,
+        value: total ? acc / total * 100 : 0,
+        tag: `${numBr(total ? acc / total * 100 : 0, 1)}% acumulado`
+      };
+    });
+    svgBarH("chart-curva-conc", curva, () => "#1f4e8c");
+
+    // Devedores cruzados entre fundos
+    const byDev = new Map();
+    for (const r of rows) {
+      if (!byDev.has(r.Devedor)) byDev.set(r.Devedor, []);
+      byDev.get(r.Devedor).push(r);
+    }
+    const cruz = [...byDev.entries()]
+      .filter(([, arr]) => new Set(arr.map(a => a.Fundo)).size > 1)
+      .map(([dev, arr]) => {
+        const fundos = [...new Set(arr.map(a => a.Fundo))].sort();
+        const cods = [...new Set(arr.map(a => a.Codigo_Ativo).filter(Boolean))];
+        const vol = arr.reduce((s, a) => s + Number(a.Valor), 0);
+        const cdiTx = arr.filter(a => a.Indexador === "CDI+" && a.Cupom != null).map(a => Number(a.Cupom));
+        const minTx = cdiTx.length ? Math.min(...cdiTx) : null;
+        const maxTx = cdiTx.length ? Math.max(...cdiTx) : null;
+        const bps = cdiTx.length > 1 ? (maxTx - minTx) * 100 : null;
+        return { dev, cods: cods.join(", "), fundos: fundos.join(", "), vol, minTx, maxTx, bps };
+      })
+      .sort((a, b) => b.vol - a.vol);
+
+    document.getElementById("tbl-cruzados").innerHTML = `
+      <table>
+        <thead><tr><th>Devedor</th><th>Códigos IF</th><th>Fundos</th><th class="num">Volume (R$ mil)</th><th class="num">Mín CDI+</th><th class="num">Máx CDI+</th><th class="num">Spread (bps)</th></tr></thead>
+        <tbody>
+          ${cruz.map(c => {
+            const cls = c.bps == null ? "" : (c.bps >= 200 ? "hi" : (c.bps >= 50 ? "md" : "lo"));
+            return `
+              <tr>
+                <td><a class="link-inline" data-dev="${c.dev}">${c.dev}</a></td>
+                <td>${c.cods || "—"}</td>
+                <td>${c.fundos}</td>
+                <td class="num">${numBr(c.vol / 1e3, 0)}</td>
+                <td class="num">${c.minTx != null ? `${numBr(c.minTx, 2)}%` : "—"}</td>
+                <td class="num">${c.maxTx != null ? `${numBr(c.maxTx, 2)}%` : "—"}</td>
+                <td class="num">${c.bps != null ? `<span class="bdg ${cls}">${numBr(c.bps, 0)} bps</span>` : "—"}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    `;
+    document.querySelectorAll("#tbl-cruzados a[data-dev]").forEach(a => {
+      a.onclick = () => abrirFichaDevedor(a.dataset.dev);
+    });
+  }
+
+  function renderFundos(rows, total) {
+    const fInfoMap = new Map(state.data.fundos.map(f => [f.Fundo, f]));
+    const byF = new Map();
+    for (const r of rows) {
+      if (!byF.has(r.Fundo)) byF.set(r.Fundo, []);
+      byF.get(r.Fundo).push(r);
+    }
+    const resumo = [...byF.entries()].map(([f, arr]) => {
+      const info = fInfoMap.get(f) || {};
+      const vol = arr.reduce((s, a) => s + Number(a.Valor), 0);
+      const cdi = arr.filter(a => a.Indexador === "CDI+");
+      const devMap = new Map();
+      for (const a of arr) devMap.set(a.Devedor, (devMap.get(a.Devedor) || 0) + Number(a.Valor));
+      const devs = [...devMap.entries()].sort((a, b) => b[1] - a[1]);
+      const hhiVal = devs.reduce((s, [, v]) => s + Math.pow(v / vol, 2), 0) * 10000;
+      return {
+        fundo: f,
+        gestora: info.Gestora || arr[0].Gestora || "—",
+        base: info.Base || arr[0].Mes || "—",
+        pl: info.PL || null,
+        vol,
+        pctVol: total ? vol / total * 100 : 0,
+        pctPl: info.PL ? vol / info.PL * 100 : null,
+        nAtivos: arr.length,
+        nDevs: devs.length,
+        taxaMed: mediaPond(cdi),
+        top5: devs.slice(0, 5).reduce((s, x) => s + x[1], 0) / vol * 100,
+        hhi: hhiVal
+      };
+    }).sort((a, b) => b.vol - a.vol);
+
+    const plSum = resumo.reduce((s, r) => s + (r.pl || 0), 0);
+    document.getElementById("kpis-fundos").innerHTML = [
+      ["Volume filtrado", brl(total), `${resumo.length} fundos`],
+      ["PL somado", plSum ? brl(plSum) : "—", "aba Fundos"],
+      ["Alocação crédito / PL", plSum ? `${numBr(total / plSum * 100, 1)}%` : "—", "média agregada"],
+      ["Maior carteira", resumo[0] ? resumo[0].fundo : "—", resumo[0] ? brl(resumo[0].vol) : "—"],
+      ["Gestoras", String(new Set(resumo.map(r => r.gestora)).size), "na seleção"],
+      ["HHI médio", resumo.length ? numBr(resumo.reduce((s, r) => s + r.hhi, 0) / resumo.length, 0) : "—", "concentração por devedor"]
+    ].map(([l, v, n]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join("");
+
+    document.getElementById("tbl-fundos").innerHTML = `
+      <table>
+        <thead><tr><th>Fundo</th><th>Gestora</th><th>Data-base</th><th class="num">PL (R$ mil)</th><th class="num">Carteira (R$ mil)</th><th class="num">% PL</th><th class="num">Ativos</th><th class="num">Taxa CDI+</th><th class="num">Top 5 Dev.</th><th class="num">HHI</th></tr></thead>
+        <tbody>
+          ${resumo.map(r => `
+            <tr class="clickable" data-fundo="${r.fundo}">
+              <td><b>${r.fundo}</b></td>
+              <td>${r.gestora}</td>
+              <td>${r.base}</td>
+              <td class="num">${r.pl ? numBr(r.pl / 1e3, 0) : "—"}</td>
+              <td class="num">${numBr(r.vol / 1e3, 0)}</td>
+              <td class="num">${r.pctPl != null ? `${numBr(r.pctPl, 1)}%` : "—"}</td>
+              <td class="num">${r.nAtivos}</td>
+              <td class="num">${taxaTxt(r.taxaMed, "CDI+")}</td>
+              <td class="num">${numBr(r.top5, 1)}%</td>
+              <td class="num">${numBr(r.hhi, 0)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+    document.querySelectorAll("#tbl-fundos tr.clickable[data-fundo]").forEach(tr => {
+      tr.onclick = () => { state.selectedFundoDetalhe = tr.dataset.fundo; renderDetalheFundo(rows); };
+    });
+    renderDetalheFundo(rows);
+  }
+
+  function renderDetalheFundo(rows) {
+    const f = state.selectedFundoDetalhe;
+    const subRows = rows.filter(r => r.Fundo === f).sort((a, b) => Number(b.Valor) - Number(a.Valor));
+    const box = document.getElementById("detalhe-fundo-box");
+    if (!subRows.length) { box.innerHTML = ""; return; }
+    const totF = subRows.reduce((s, r) => s + Number(r.Valor), 0);
+    box.innerHTML = `
+      <div class="card">
+        <div class="fig-title">Carteira detalhada — ${f}</div>
+        <div class="fig-sub">${subRows.length} ativos · ${brl(totF)} em carteira. Clique em um ativo para abrir a ficha.</div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Ativo</th><th>Código</th><th>Devedor</th><th>Instrumento</th><th>Taxa</th><th class="num">Valor (R$ mil)</th><th class="num">% Carteira</th></tr></thead>
+            <tbody>
+              ${subRows.map(r => `
+                <tr class="clickable" data-cod="${r.Codigo_Ativo}">
+                  <td><b>${r.Ativo}</b></td>
+                  <td>${r.Codigo_Ativo || "—"}</td>
+                  <td>${r.Devedor}</td>
+                  <td>${r.Instrumento}</td>
+                  <td>${taxaTxt(r.Cupom, r.Indexador)}</td>
+                  <td class="num">${numBr(r.Valor / 1e3, 0)}</td>
+                  <td class="num">${numBr(totF ? r.Valor / totF * 100 : 0, 2)}%</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    box.querySelectorAll("tr.clickable[data-cod]").forEach(tr => {
+      tr.onclick = () => abrirFichaCRA(tr.dataset.cod);
+    });
+  }
+
+  function renderPesquisa(rows) {
+    const ops = getOperacoes(rows);
+    const sug = [...new Set(ops.filter(o => o.nFundos > 1).sort((a, b) => b.volume - a.volume).map(o => o.devedor))].slice(0, 6);
+    const sugEl = document.getElementById("pesquisa-sugestoes");
+    sugEl.innerHTML = `<span style="font-size:12px; color:var(--muted); align-self:center;">Atalhos:</span>` +
+      sug.map(s => `<button class="btn" data-sug="${s}">${s}</button>`).join("");
+    sugEl.querySelectorAll("button").forEach(b => {
+      b.onclick = () => {
+        document.getElementById("f-busca").value = b.dataset.sug;
+        state.busca = b.dataset.sug;
+        renderAll();
+      };
+    });
+
+    const resEl = document.getElementById("pesquisa-resultados");
+    if (!ops.length) {
+      resEl.innerHTML = `<div class="note">Nenhuma operação encontrada para o filtro atual.</div>`;
+      return;
+    }
+    resEl.innerHTML = ops.slice(0, 20).map(o => {
+      const bdgBps = o.bps != null
+        ? `<span class="bdg ${o.bps >= 200 ? "hi" : (o.bps >= 50 ? "md" : "lo")}">${numBr(o.bps, 0)} bps entre fundos</span>`
+        : "";
+      return `
+        <article class="op-card">
+          <div class="op-head">
+            <div>
+              <div class="op-sub">${o.codigo} · Devedor: <a class="link-inline" data-dev="${o.devedor}">${o.devedor}</a></div>
+              <div class="op-title">${o.ativo}</div>
+              <div class="badges">
+                <span class="bdg">${o.instrumento}</span>
+                <span class="bdg">${o.indexador}</span>
+                <span class="bdg">${o.nFundos} fundo(s)</span>
+                <span class="bdg">${taxaTxt(o.taxa, o.indexador)} média</span>
+                ${bdgBps}
+              </div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn" data-cra="${o.codigo}">Ficha da operação ›</button>
+              <button class="btn" data-dev="${o.devedor}">Ficha do devedor ›</button>
+            </div>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>Fundo</th><th>Gestora</th><th>Taxa</th><th>Vencimento</th><th class="num">Valor (R$ mil)</th><th class="num">% PL</th></tr></thead>
+              <tbody>
+                ${o.rows.map(r => `
+                  <tr>
+                    <td><b>${r.Fundo}</b></td>
+                    <td>${r.Gestora || "—"}</td>
+                    <td>${taxaTxt(r.Cupom, r.Indexador)}</td>
+                    <td>${dataBr(r.Vencimento)}</td>
+                    <td class="num">${numBr(r.Valor / 1e3, 0)}</td>
+                    <td class="num">${r.Pct_PL != null ? `${numBr(r.Pct_PL, 2)}%` : "—"}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </article>
+      `;
+    }).join("");
+
+    resEl.querySelectorAll("[data-cra]").forEach(el => { el.onclick = () => abrirFichaCRA(el.dataset.cra); });
+    resEl.querySelectorAll("[data-dev]").forEach(el => { el.onclick = () => abrirFichaDevedor(el.dataset.dev); });
+  }
+
+  function renderCarteiraCompleta(rows, total) {
+    const el = document.getElementById("tbl-carteira-completa");
+    const sorted = [...rows].sort((a, b) => {
+      const k = state.sort.key;
+      const va = a[k] ?? "";
+      const vb = b[k] ?? "";
+      if (typeof va === "number" && typeof vb === "number") return (va - vb) * state.sort.dir;
+      return String(va).localeCompare(String(vb), "pt-BR") * state.sort.dir;
+    });
+    const cols = [
+      ["Fundo", "Fundo", false],
+      ["Ativo", "Ativo", false],
+      ["Codigo_Ativo", "Código IF", false],
+      ["Devedor", "Devedor", false],
+      ["Instrumento", "Instrumento", false],
+      ["Indexador", "Index.", false],
+      ["Cupom", "Taxa", true],
+      ["Vencimento", "Vencimento", false],
+      ["Duration", "Duration", true],
+      ["Rating", "Rating", false],
+      ["Valor", "Valor (R$ mil)", true],
+      ["Pct_PL", "% PL", true]
+    ];
+    el.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            ${cols.map(([k, lbl, num]) => `<th class="${num ? "num" : ""}" data-sort="${k}">${lbl} ${state.sort.key === k ? (state.sort.dir > 0 ? "↑" : "↓") : ""}</th>`).join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${sorted.map(r => `
+            <tr class="clickable" data-cod="${r.Codigo_Ativo}">
+              <td><b>${r.Fundo}</b></td>
+              <td>${r.Ativo}</td>
+              <td>${r.Codigo_Ativo || "—"}</td>
+              <td>${r.Devedor}</td>
+              <td>${r.Instrumento}</td>
+              <td><span class="bdg">${r.Indexador}</span></td>
+              <td class="num">${taxaTxt(r.Cupom, r.Indexador)}</td>
+              <td>${dataBr(r.Vencimento)}</td>
+              <td class="num">${r.Duration != null ? numBr(r.Duration, 2) : "—"}</td>
+              <td>${r.Rating || "—"}</td>
+              <td class="num">${numBr(r.Valor / 1e3, 0)}</td>
+              <td class="num">${r.Pct_PL != null ? `${numBr(r.Pct_PL, 2)}%` : "—"}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+    el.querySelectorAll("th[data-sort]").forEach(th => {
+      th.onclick = () => {
+        const k = th.dataset.sort;
+        if (state.sort.key === k) state.sort.dir *= -1;
+        else { state.sort.key = k; state.sort.dir = -1; }
+        renderCarteiraCompleta(rows, total);
+      };
+    });
+    el.querySelectorAll("tr.clickable[data-cod]").forEach(tr => {
+      tr.onclick = () => abrirFichaCRA(tr.dataset.cod);
+    });
+  }
+
+  // Fichas em camadas (CRA e Devedor)
+  const backdrop = document.getElementById("drawer-backdrop");
+  document.getElementById("btn-fechar-drawer").onclick = () => backdrop.classList.remove("open");
+  backdrop.onclick = e => { if (e.target === backdrop) backdrop.classList.remove("open"); };
+
+  function abrirFichaCRA(cod) {
+    const pos = state.data.carteira.filter(r => r.Codigo_Ativo === cod);
+    const cra = (state.data.docs.CRA || []).find(c => c.Codigo_IF === cod);
+    if (!pos.length && !cra) return;
+
+    const nome = (cra && cra.Nome_Ativo) || (pos[0] && pos[0].Ativo) || cod;
+    document.getElementById("drawer-kick").textContent = `Ficha da Operação · ${cod}`;
+    document.getElementById("drawer-title").textContent = nome;
+    document.getElementById("drawer-sub").textContent = cra
+      ? `${cra.Securitizadora || "—"} · Devedor: ${cra.Devedor || "—"} (${cra.Grupo_Economico || "—"})`
+      : `${pos.length} posição(ões) em ${new Set(pos.map(p => p.Fundo)).size} fundo(s)`;
+
+    let html = "";
+    if (cra) {
+      if (/vencido/i.test(cra.Situacao || "")) {
+        html += `<div class="alerta"><b>${cra.Situacao}.</b> Vencimento: ${dataBr(cra.Data_Vencimento)} · Fonte: ${cra.Fonte_Situacao || "—"}</div>`;
+      }
+      html += `<div class="campos">` + [
+        ["Securitizadora", cra.Securitizadora],
+        ["Emissão / Série", `${cra.Numero_Emissao || "—"} / ${cra.Serie || "—"}`],
+        ["Classe", cra.Classe],
+        ["Valor da emissão", brl(cra.Valor_Total_RS)],
+        ["Remuneração emissão", cra.Taxa_aa != null ? taxaTxt(cra.Taxa_aa * 100, cra.Indexador) : "—"],
+        ["Emissão / Vencimento", `${dataBr(cra.Data_Emissao)} → ${dataBr(cra.Data_Vencimento)}`],
+        ["Tipo de lastro", cra.Tipo_Lastro],
+        ["Produto / Volume físico", cra.Produto ? `${cra.Produto} (${numBr(cra.Sacas_60kg, 0)} sc)` : "—"],
+        ["Agente fiduciário", cra.Agente_Fiduciario],
+        ["Coordenador líder", cra.Coordenador_Lider],
+        ["Custodiante / Escriturador", `${cra.Custodiante || "—"} / ${cra.Escriturador || "—"}`],
+        ["Auditor", cra.Auditor]
+      ].map(([l, v]) => `<div class="campo"><div class="l">${l}</div><div class="v">${v || "—"}</div></div>`).join("") + `</div>`;
+    }
+
+    if (pos.length) {
+      html += `<div class="fig-title" style="margin-top:12px;">Posições nos fundos</div><div class="tbl-wrap"><table>
+        <thead><tr><th>Fundo</th><th>Taxa</th><th class="num">Valor (R$ mil)</th><th class="num">% PL</th><th class="num">LTV</th></tr></thead>
+        <tbody>${pos.map(p => `<tr>
+          <td><b>${p.Fundo}</b></td>
+          <td>${taxaTxt(p.Cupom, p.Indexador)}</td>
+          <td class="num">${numBr(p.Valor / 1e3, 0)}</td>
+          <td class="num">${p.Pct_PL != null ? `${numBr(p.Pct_PL, 2)}%` : "—"}</td>
+          <td class="num">${p.LTV != null ? `${numBr(p.LTV, 0)}%` : "—"}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>`;
+    }
+
+    const partes = (state.data.docs.Partes || []).filter(p => p.Codigo_IF === cod);
+    if (partes.length) {
+      html += `<div class="fig-title" style="margin-top:18px;">Partes envolvidas</div><div class="tbl-wrap"><table>
+        <thead><tr><th>Papel</th><th>Nome</th><th>Tipo</th><th>CPF/CNPJ</th><th>Local</th></tr></thead>
+        <tbody>${partes.map(p => `<tr>
+          <td>${p.Papel}</td>
+          <td><b>${p.Nome}</b></td>
+          <td>${p.Tipo_Pessoa || "—"}</td>
+          <td>${mascara(p.CPF_CNPJ)}</td>
+          <td>${p.Municipio ? `${p.Municipio}/${p.UF}` : "—"}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>`;
+    }
+
+    const garantias = (state.data.docs.Garantias || []).filter(g => g.Codigo_IF === cod);
+    const imoveis = (state.data.docs.Imoveis || []).filter(im => im.Codigo_IF === cod);
+    if (garantias.length || imoveis.length) {
+      html += `<div class="fig-title" style="margin-top:18px;">Garantias e imóveis</div>`;
+      if (garantias.length) {
+        html += `<div class="tbl-wrap"><table><thead><tr><th>Tipo</th><th>Descrição</th><th>Garantidores</th></tr></thead><tbody>` +
+          garantias.map(g => `<tr><td><b>${g.Tipo_Garantia}</b></td><td>${g.Descricao}</td><td>${g.Garantidores}</td></tr>`).join("") +
+          `</tbody></table></div>`;
+      }
+      if (imoveis.length) {
+        html += `<div class="tbl-wrap" style="margin-top:10px;"><table><thead><tr><th>Matrícula</th><th>Cartório</th><th>Comarca</th><th>Lavoura</th><th>AF</th></tr></thead><tbody>` +
+          imoveis.map(im => `<tr><td>${im.Matricula}</td><td>${im.Cartorio}</td><td>${im.Municipio_Comarca}/${im.UF}</td><td>${im.Lavoura}</td><td>${im.Alienado_Fiduciariamente}</td></tr>`).join("") +
+          `</tbody></table></div>`;
+      }
+    }
+
+    const despesas = (state.data.docs.Despesas || []).filter(d => d.Codigo_IF === cod);
+    if (despesas.length) {
+      const anual = despesas.filter(d => d.Tipo === "Anual").reduce((s, d) => s + Number(d.Valor_RS || 0), 0);
+      const flat = despesas.filter(d => d.Tipo === "Flat").reduce((s, d) => s + Number(d.Valor_RS || 0), 0);
+      html += `<p class="note" style="margin-top:14px;"><b>Custo da estrutura:</b> ${brl(anual)}/ano e ${brl(flat)} flat na emissão.</p>`;
+    }
+
+    document.getElementById("drawer-body").innerHTML = html;
+    backdrop.classList.add("open");
+  }
+
+  function abrirFichaDevedor(dev) {
+    const ops = state.data.carteira.filter(r => r.Devedor === dev);
+    if (!ops.length) return;
+    document.getElementById("drawer-kick").textContent = "Ficha do Devedor";
+    document.getElementById("drawer-title").textContent = dev;
+    document.getElementById("drawer-sub").textContent = `${ops.length} posição(ões) em ${new Set(ops.map(o => o.Fundo)).size} fundo(s) · Total: ${brl(ops.reduce((s, o) => s + Number(o.Valor), 0))}`;
+
+    document.getElementById("drawer-body").innerHTML = `
+      <div class="fig-title">Exposição por fundo</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Fundo</th><th>Ativo</th><th>Código</th><th>Taxa</th><th>Vencimento</th><th class="num">Valor (R$ mil)</th></tr></thead>
+          <tbody>
+            ${ops.map(o => `<tr class="clickable" data-cod="${o.Codigo_Ativo}">
+              <td><b>${o.Fundo}</b></td>
+              <td>${o.Ativo}</td>
+              <td>${o.Codigo_Ativo || "—"}</td>
+              <td>${taxaTxt(o.Cupom, o.Indexador)}</td>
+              <td>${dataBr(o.Vencimento)}</td>
+              <td class="num">${numBr(o.Valor / 1e3, 0)}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+    document.querySelectorAll("#drawer-body tr.clickable[data-cod]").forEach(tr => {
+      tr.onclick = () => abrirFichaCRA(tr.dataset.cod);
+    });
+    backdrop.classList.add("open");
+  }
+
+  // Navegação por abas
+  document.querySelectorAll(".tab").forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.tab = btn.dataset.tab;
+      ["visao", "taxas", "concentracao", "fundos", "pesquisa", "carteira"].forEach(t => {
+        document.getElementById(`tab-${t}`).style.display = (t === state.tab) ? "block" : "none";
+      });
+    };
+  });
+
+  // Exportação CSV pt-BR
+  document.getElementById("btn-export-csv").onclick = () => {
+    const rows = getFiltered();
+    if (!rows.length) return;
+    const headers = Object.keys(rows[0]);
+    const lines = [
+      headers.join(";"),
+      ...rows.map(r => headers.map(h => {
+        const val = r[h] == null ? "" : String(r[h]).replace(/\./g, ",").replace(/;/g, ",");
+        return `"${val}"`;
+      }).join(";"))
+    ];
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "carteiras_filtradas_teraag.csv";
+    a.click();
+  };
+
+  // Modal de importação JSON
+  const impBackdrop = document.getElementById("import-backdrop");
+  document.getElementById("btn-abrir-import").onclick = () => {
+    document.getElementById("json-text").value = JSON.stringify(state.data, null, 2);
+    impBackdrop.classList.add("open");
+  };
+  document.getElementById("btn-fechar-import").onclick = () => impBackdrop.classList.remove("open");
+  document.getElementById("btn-restaurar-sample").onclick = () => {
+    state.data = structuredClone(DEFAULT_DATA);
+    initFilters();
+    renderAll();
+    impBackdrop.classList.remove("open");
+  };
+  document.getElementById("btn-aplicar-json").onclick = () => {
+    try {
+      const parsed = JSON.parse(document.getElementById("json-text").value);
+      if (!Array.isArray(parsed.carteira)) throw new Error("Campo 'carteira' obrigatório.");
+      state.data = {
+        fundos: Array.isArray(parsed.fundos) ? parsed.fundos : [],
+        carteira: parsed.carteira,
+        docs: parsed.docs || { CRA: [], Fluxo: [], Partes: [], Garantias: [], Imoveis: [], Despesas: [] }
+      };
+      initFilters();
+      renderAll();
+      impBackdrop.classList.remove("open");
+    } catch (err) {
+      alert("JSON inválido: " + err.message);
+    }
+  };
+  document.getElementById("file-json").onchange = e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => { document.getElementById("json-text").value = ev.target.result; };
+    reader.readAsText(file);
+  };
+
+  initFilters();
+  renderAll();
+})();
+</script>
+</body>
+</html>
